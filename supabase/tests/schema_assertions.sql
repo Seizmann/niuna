@@ -1,0 +1,212 @@
+-- RexiO Niuna schema assertions.
+-- Run after applying all migrations to a real PostgreSQL database:
+--   psql -v ON_ERROR_STOP=1 -f supabase/tests/schema_assertions.sql
+-- Everything runs inside a transaction that is rolled back, so the
+-- database is left untouched.
+
+begin;
+
+-- ---------------------------------------------------------------------------
+-- Structure: tables exist, RLS enabled, key indexes/constraints present,
+-- and no column can hold code, diffs, or comment bodies.
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  t text;
+  expected_tables text[] := array[
+    'users', 'installations', 'repositories', 'usage_events',
+    'reviews', 'subscriptions', 'jobs'
+  ];
+  expected_indexes text[] := array[
+    'installations_account_idx', 'repositories_active_idx',
+    'usage_events_installation_created_idx', 'reviews_repository_idx',
+    'subscriptions_provider_subscription_key', 'jobs_claim_idx'
+  ];
+  idx text;
+begin
+  foreach t in array expected_tables loop
+    if to_regclass('public.' || t) is null then
+      raise exception 'missing table public.%', t;
+    end if;
+    if not (select relrowsecurity from pg_class
+            where oid = ('public.' || t)::regclass) then
+      raise exception 'RLS not enabled on public.%', t;
+    end if;
+  end loop;
+
+  foreach idx in array expected_indexes loop
+    if to_regclass('public.' || idx) is null then
+      raise exception 'missing index public.%', idx;
+    end if;
+  end loop;
+
+  -- Metadata-only rule: no code/diff/body columns anywhere in the schema.
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public'
+      and column_name in ('code', 'diff', 'patch', 'body', 'comment_body',
+                          'review_body', 'file_content', 'source')
+  ) then
+    raise exception 'forbidden content column found (metadata-only rule)';
+  end if;
+
+  -- Unique GitHub IDs.
+  if not exists (select 1 from pg_constraint
+                 where conrelid = 'public.users'::regclass
+                   and contype = 'u') then
+    raise exception 'users has no unique constraint';
+  end if;
+  if not exists (select 1 from pg_constraint
+                 where conrelid = 'public.installations'::regclass
+                   and contype = 'u') then
+    raise exception 'installations has no unique constraint';
+  end if;
+  if not exists (select 1 from pg_constraint
+                 where conrelid = 'public.reviews'::regclass
+                   and contype = 'u') then
+    raise exception 'reviews has no unique constraint (repo + PR)';
+  end if;
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- Smoke: insert/select respecting constraints, cycle counting, job claim
+-- shape, and the free-plan 2-active-repo limit.
+-- ---------------------------------------------------------------------------
+do $$
+declare
+  v_user uuid;
+  v_installation uuid;
+  v_repo1 uuid;
+  v_repo2 uuid;
+  v_repo3 uuid;
+  v_count integer;
+  v_job uuid;
+begin
+  insert into public.users (github_user_id, github_login)
+  values (1001, 'octocat-test')
+  returning id into v_user;
+
+  insert into public.installations
+    (github_installation_id, account_github_id, account_login,
+     account_type, owner_user_id)
+  values (2001, 1001, 'octocat-test', 'user', v_user)
+  returning id into v_installation;
+
+  insert into public.repositories
+    (installation_id, github_repo_id, full_name, is_active, language)
+  values (v_installation, 3001, 'octocat-test/one', true, 'bn')
+  returning id into v_repo1;
+  insert into public.repositories
+    (installation_id, github_repo_id, full_name, is_active)
+  values (v_installation, 3002, 'octocat-test/two', true)
+  returning id into v_repo2;
+  insert into public.repositories
+    (installation_id, github_repo_id, full_name, is_active)
+  values (v_installation, 3003, 'octocat-test/three', false)
+  returning id into v_repo3;
+
+  -- Third active repo on free plan must be rejected by the trigger.
+  begin
+    update public.repositories set is_active = true where id = v_repo3;
+    raise exception 'free-plan active repo limit was not enforced';
+  exception when check_violation then
+    null; -- expected
+  end;
+
+  -- Paid plan lifts the repo limit.
+  update public.installations set plan = 'paid' where id = v_installation;
+  update public.repositories set is_active = true where id = v_repo3;
+  update public.installations set plan = 'free' where id = v_installation;
+  update public.repositories set is_active = false where id = v_repo3;
+
+  -- Usage counting in the current cycle.
+  insert into public.usage_events
+    (installation_id, repository_id, kind, pr_number, github_delivery_id)
+  values
+    (v_installation, v_repo1, 'auto_review', 1, 'delivery-1'),
+    (v_installation, v_repo1, 'incremental_review', 1, 'delivery-2'),
+    (v_installation, v_repo2, 'command_summary', 7, 'delivery-3');
+
+  select count(*) into v_count
+  from public.usage_events ue
+  join public.installations i on i.id = ue.installation_id
+  where ue.installation_id = v_installation
+    and ue.created_at >= i.cycle_started_at;
+  if v_count <> 3 then
+    raise exception 'cycle usage count expected 3, got %', v_count;
+  end if;
+
+  -- Duplicate delivery id must be rejected (idempotent counting).
+  begin
+    insert into public.usage_events
+      (installation_id, kind, github_delivery_id)
+    values (v_installation, 'auto_review', 'delivery-1');
+    raise exception 'duplicate github_delivery_id was not rejected';
+  exception when unique_violation then
+    null; -- expected
+  end;
+
+  -- Review state upsert shape: unique per repo + PR.
+  insert into public.reviews
+    (installation_id, repository_id, pr_number, head_sha, status)
+  values (v_installation, v_repo1, 1, '0123456789abcdef0123456789abcdef01234567',
+          'completed');
+  begin
+    insert into public.reviews
+      (installation_id, repository_id, pr_number, head_sha)
+    values (v_installation, v_repo1, 1,
+            '0123456789abcdef0123456789abcdef01234567');
+    raise exception 'duplicate review row for repo+PR was not rejected';
+  exception when unique_violation then
+    null; -- expected
+  end;
+
+  -- Subscription + job rows.
+  insert into public.subscriptions
+    (installation_id, provider, provider_customer_id,
+     provider_subscription_id, status,
+     current_period_start, current_period_end)
+  values (v_installation, 'paddle', 'cus_test', 'sub_test', 'active',
+          now(), now() + interval '1 month');
+
+  insert into public.jobs
+    (type, installation_id, repository_id, payload, dedupe_key)
+  values ('auto_review', v_installation, v_repo1,
+          jsonb_build_object('pr_number', 1), 'job-delivery-1')
+  returning id into v_job;
+
+  -- Job claiming query shape (oldest due queued job).
+  select id into v_job
+  from public.jobs
+  where status = 'queued' and run_after <= now()
+  order by run_after, created_at
+  for update skip locked
+  limit 1;
+  if v_job is null then
+    raise exception 'queued job was not claimable';
+  end if;
+
+  -- Invalid enum values must be rejected.
+  begin
+    insert into public.repositories
+      (installation_id, github_repo_id, full_name, language)
+    values (v_installation, 3004, 'octocat-test/four', 'fr');
+    raise exception 'invalid language was not rejected';
+  exception when check_violation then
+    null; -- expected
+  end;
+
+  -- Cascade: deleting the installation removes its metadata.
+  delete from public.installations where id = v_installation;
+  select count(*) into v_count from public.repositories
+  where installation_id = v_installation;
+  if v_count <> 0 then
+    raise exception 'repositories did not cascade on installation delete';
+  end if;
+end;
+$$;
+
+rollback;
+
+select 'schema assertions passed' as result;

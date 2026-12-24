@@ -1,0 +1,59 @@
+name: Integration tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: integration-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  integration:
+    name: Integration tests against real PostgreSQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: niuna
+          POSTGRES_PASSWORD: niuna_ci
+          POSTGRES_DB: niuna_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U niuna -d niuna_ci"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: "5432"
+      PGUSER: niuna
+      PGPASSWORD: niuna_ci
+      PGDATABASE: niuna_ci
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Apply migrations
+        run: |
+          shopt -s nullglob
+          migrations=(supabase/migrations/*.sql)
+          if [ "${#migrations[@]}" -eq 0 ]; then
+            echo "No migrations found; nothing to test."
+            exit 1
+          fi
+          for file in "${migrations[@]}"; do
+            echo "Applying $file"
+            psql -v ON_ERROR_STOP=1 -f "$file"
+          done
+
+      - name: Run schema assertions
+        run: psql -v ON_ERROR_STOP=1 -f supabase/tests/schema_assertions.sql
