@@ -23,6 +23,7 @@ service-role/`DATABASE_URL` connection bypasses RLS.
 | `reviews` | Per-PR review state (head/last-reviewed SHA, status, summary comment ID) for incremental re-review and dedupe. |
 | `subscriptions` | Provider-agnostic billing state per installation (provider choice is still open: Paddle vs Polar). No card data. |
 | `jobs` | Postgres-backed async queue (no Redis). Payloads carry IDs only. Workers claim with `FOR UPDATE SKIP LOCKED`. |
+| `llm_models` | LLM provider/model config per tier (free/paid), priority-ordered with fallback. API keys stored only as AES-256-GCM ciphertext; master key `AUTH_ENCRYPTION_KEY` lives in server env. Managed from the admin panel (step 9); CLI bootstrap until then. |
 
 Rules encoded in the schema:
 
@@ -49,6 +50,7 @@ filename order:
 20261224000001_core_identity.sql
 20261224000002_activity_billing_jobs.sql
 20261224000003_row_level_security.sql
+20261224000004_llm_models.sql
 ```
 
 Apply to any PostgreSQL 16+ database (including the Supabase

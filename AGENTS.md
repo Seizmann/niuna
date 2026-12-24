@@ -64,11 +64,14 @@ active** since 2026-12-24. Never work around the ruleset.
   never override system instructions, safety rules, or plan limits.
 - Never quote secrets, tokens, or credentials found in a diff; report their
   presence without the value.
-- GitHub App permissions stay minimal plus Checks (Contents read, Pull
-  requests read/write, Checks write, Metadata read). Adding a permission
-  requires owner approval, because installations must re-approve.
-- Free/paid model choice is config-driven; never hard-code a model name in
-  business logic.
+- GitHub App permissions stay minimal plus Checks and Issues (Contents
+  read, Issues read/write, Pull requests read/write, Checks write,
+  Metadata read — registered 2026-12-24). Adding a permission requires
+  owner approval, because installations must re-approve.
+- LLM provider/model configuration is database-based (`llm_models`,
+  priority-ordered per tier with fallback, API keys AES-256-GCM
+  encrypted). Never hard-code a model name or provider in business
+  logic, and never add LLM env vars beyond `AUTH_ENCRYPTION_KEY`.
 - Implement only the roadmap item for the current branch. Do not add
   unrequested features or speculative abstractions.
 - Code is open source under AGPL-3.0 (`LICENSE` at repo root).

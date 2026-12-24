@@ -19,14 +19,11 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-}
       WORKER_ENABLED: ${WORKER_ENABLED:-}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-}
-      # Later roadmap steps (GitHub App, LLM, auth) read these; passing
+      # GitHub App + auth secrets; passing
       # them through now keeps the server .env stable across deploys.
       GITHUB_APP_ID: ${GITHUB_APP_ID:-}
       GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
       GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
-      LLM_API_KEY: ${LLM_API_KEY:-}
-      LLM_MODEL_FREE: ${LLM_MODEL_FREE:-}
-      LLM_MODEL_PAID: ${LLM_MODEL_PAID:-}
       AUTH_ENCRYPTION_KEY: ${AUTH_ENCRYPTION_KEY:-}
       COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
     ports:

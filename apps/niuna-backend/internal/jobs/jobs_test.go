@@ -79,17 +79,20 @@ func (f *fakeStore) Enqueue(_ context.Context, params EnqueueParams) (Job, bool,
 	return job, true, nil
 }
 
-func (f *fakeStore) Claim(_ context.Context, _ string) (Job, bool, error) {
+func (f *fakeStore) Claim(_ context.Context, _ string, types []string) (Job, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if len(f.queue) == 0 {
-		return Job{}, false, nil
+	for i, job := range f.queue {
+		for _, typ := range types {
+			if job.Type == typ {
+				f.queue = append(f.queue[:i], f.queue[i+1:]...)
+				job.Attempts++
+				job.Status = "running"
+				return job, true, nil
+			}
+		}
 	}
-	job := f.queue[0]
-	f.queue = f.queue[1:]
-	job.Attempts++
-	job.Status = "running"
-	return job, true, nil
+	return Job{}, false, nil
 }
 
 func (f *fakeStore) Complete(_ context.Context, jobID, _ string) error {
@@ -146,14 +149,21 @@ func TestWorkerFailsJobOnHandlerError(t *testing.T) {
 	}
 }
 
-func TestWorkerUnknownTypeFailsSafely(t *testing.T) {
-	store := &fakeStore{queue: []Job{{ID: "3", Type: TypeAutoReview, MaxAttempts: 5}}}
-	runWorker(t, store, nil) // no handlers registered
-	if len(store.failed) != 1 {
-		t.Fatalf("expected unknown type to fail, failed=%v", store.failed)
+// Jobs whose type has no registered handler (command before step 6) are
+// never claimed: they stay queued untouched for their roadmap step.
+func TestWorkerLeavesUnhandledTypesQueued(t *testing.T) {
+	store := &fakeStore{queue: []Job{
+		{ID: "3", Type: TypeCommand, MaxAttempts: 5},
+		{ID: "4", Type: TypeAutoReview, MaxAttempts: 5},
+	}}
+	runWorker(t, store, func(w *Worker) {
+		w.Register(TypeAutoReview, func(context.Context, Job) error { return nil })
+	})
+	if len(store.completed) != 1 || store.completed[0] != "4" || len(store.failed) != 0 {
+		t.Fatalf("completed=%v failed=%v", store.completed, store.failed)
 	}
-	if !strings.Contains(store.failErrs[0].Error(), "no handler registered") {
-		t.Fatalf("unexpected failure error: %v", store.failErrs[0])
+	if len(store.queue) != 1 || store.queue[0].ID != "3" || store.queue[0].Attempts != 0 {
+		t.Fatalf("command job not preserved queued: %+v", store.queue)
 	}
 }
 

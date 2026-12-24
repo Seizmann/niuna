@@ -1,0 +1,429 @@
+package review
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"sync"
+	"time"
+
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/githubapp"
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/jobs"
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/llm"
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/secretbox"
+)
+
+// GitHub is the slice of the GitHub App client the engine uses.
+type GitHub interface {
+	GetPullRequest(ctx context.Context, installationID int64, repoFullName string, number int) (githubapp.PullRequest, error)
+	ListPullRequestFiles(ctx context.Context, installationID int64, repoFullName string, number int) ([]githubapp.PRFile, error)
+	CompareFiles(ctx context.Context, installationID int64, repoFullName, baseSHA, headSHA string) ([]githubapp.PRFile, error)
+	GetFileContent(ctx context.Context, installationID int64, repoFullName, path, ref string, maxBytes int) (string, bool, error)
+	CreateIssueComment(ctx context.Context, installationID int64, repoFullName string, number int, body string) (int64, error)
+	UpdateIssueComment(ctx context.Context, installationID int64, repoFullName string, commentID int64, body string) error
+	CreateReview(ctx context.Context, installationID int64, repoFullName string, number int, commitSHA string, comments []githubapp.InlineComment) error
+	CreateCheckRun(ctx context.Context, installationID int64, repoFullName, headSHA string) (githubapp.CheckRun, error)
+	CompleteCheckRun(ctx context.Context, installationID int64, repoFullName string, checkRunID int64, conclusion, title, summary string) error
+}
+
+// LLM is the slice of the LLM client the engine uses.
+type LLM interface {
+	Complete(ctx context.Context, model string, messages []llm.Message, params llm.Params) (string, error)
+}
+
+// Engine runs auto_review and incremental_review jobs. LLM provider and
+// model configuration is database-based (llm_models): each tier has a
+// priority-ordered list of models, tried in order until one succeeds.
+// Config is cached briefly so admin-panel changes apply without restart.
+type Engine struct {
+	GitHub GitHub
+	Store  Store
+	// Box decrypts stored LLM API keys (master key from env).
+	Box *secretbox.Box
+	// NewLLMClient builds a client for one model row. Tests inject
+	// fakes; nil uses the real OpenAI-compatible client.
+	NewLLMClient func(baseURL, apiKey string, timeout time.Duration) (LLM, error)
+	// ModelCacheTTL bounds how long llm_models rows are cached.
+	// Zero means 45 seconds.
+	ModelCacheTTL time.Duration
+	Logger        *slog.Logger
+
+	mu       sync.Mutex
+	models   map[string][]ModelConfig
+	modelsAt map[string]time.Time
+}
+
+// jobPayload mirrors the IDs-only payload the webhook enqueues.
+type jobPayload struct {
+	DeliveryID           string `json:"delivery_id"`
+	GitHubInstallationID int64  `json:"github_installation_id"`
+	GitHubRepositoryID   int64  `json:"github_repository_id"`
+	RepositoryFullName   string `json:"repository_full_name"`
+	PRNumber             int    `json:"pr_number"`
+	HeadSHA              string `json:"head_sha"`
+}
+
+var shaPattern = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
+
+// Handle processes one review job. Returning an error retries the job
+// with queue backoff (transient GitHub/LLM failures); permanent skips
+// (closed/draft/bot PR, inactive repo, already-reviewed SHA) return nil
+// without counting usage. Error text is stored in jobs.last_error and
+// must never contain secrets, prompts, or user code.
+func (e *Engine) Handle(ctx context.Context, job jobs.Job) error {
+	var payload jobPayload
+	if err := json.Unmarshal(job.Payload, &payload); err != nil {
+		return fmt.Errorf("parse review job payload: %w", err)
+	}
+	if payload.GitHubInstallationID <= 0 || payload.GitHubRepositoryID <= 0 || payload.PRNumber <= 0 {
+		return fmt.Errorf("review job payload missing ids")
+	}
+	log := e.logger().With(
+		"job_id", job.ID, "job_type", job.Type,
+		"installation_id", payload.GitHubInstallationID,
+		"repo", payload.RepositoryFullName, "pr", payload.PRNumber)
+
+	rctx, err := e.Store.LoadContext(ctx,
+		payload.GitHubInstallationID, payload.GitHubRepositoryID, payload.PRNumber)
+	if errors.Is(err, ErrUnknownContext) {
+		log.Warn("review skipped: installation or repository not tracked")
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if rctx.InstallationStatus != "active" || rctx.RepoRemoved ||
+		!rctx.RepoActive || !rctx.RepoEnabled {
+		log.Info("review skipped: installation or repository inactive",
+			"installation_status", rctx.InstallationStatus)
+		return nil
+	}
+	repo := rctx.RepoFullName
+	if repo == "" {
+		repo = payload.RepositoryFullName
+	}
+	installationID := payload.GitHubInstallationID
+
+	pr, err := e.GitHub.GetPullRequest(ctx, installationID, repo, payload.PRNumber)
+	if err != nil {
+		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
+			log.Warn("review skipped: pull request not accessible", "error", err)
+			return nil
+		}
+		return err
+	}
+	// Closed/merged before the queued review ran: skip, no usage
+	// (REQUIREMENT.md section 4 DEFAULT). Draft/bot re-checked here in
+	// case state changed after the webhook.
+	if pr.State != "open" || pr.Draft || pr.AuthorBot {
+		log.Info("review skipped", "state", pr.State, "draft", pr.Draft, "bot", pr.AuthorBot)
+		if shaPattern.MatchString(pr.HeadSHA) {
+			_ = e.Store.MarkSkipped(ctx, rctx, payload.PRNumber, pr.HeadSHA)
+		}
+		return nil
+	}
+	// Idempotency: this exact head was already reviewed (duplicate
+	// delivery, redelivery, or a synchronize that changed nothing).
+	if rctx.LastReviewedSHA != "" && rctx.LastReviewedSHA == pr.HeadSHA &&
+		rctx.ReviewStatus == "completed" {
+		log.Info("review skipped: head already reviewed", "head_sha", pr.HeadSHA)
+		return nil
+	}
+
+	incremental := job.Type == jobs.TypeIncrementalReview &&
+		rctx.LastReviewedSHA != "" && rctx.LastReviewedSHA != pr.HeadSHA
+	fallback := false
+	var files []githubapp.PRFile
+	if incremental {
+		files, err = e.GitHub.CompareFiles(ctx, installationID, repo,
+			rctx.LastReviewedSHA, pr.HeadSHA)
+		if err != nil {
+			if githubapp.IsNotFound(err) || githubapp.IsValidation(err) {
+				// Force-push/rebase: base unreachable, full review.
+				log.Info("incremental base unreachable; falling back to full review")
+				incremental = false
+				fallback = true
+				files, err = e.GitHub.ListPullRequestFiles(ctx, installationID, repo, payload.PRNumber)
+			}
+		}
+	} else {
+		files, err = e.GitHub.ListPullRequestFiles(ctx, installationID, repo, payload.PRNumber)
+	}
+	if err != nil {
+		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
+			log.Warn("review skipped: diff not accessible", "error", err)
+			return nil
+		}
+		return err
+	}
+
+	diff := PrepareDiff(files, rctx.IgnorePaths)
+	if len(diff.Files) == 0 {
+		// Nothing reviewable (only lockfiles/binaries/removed files).
+		// Still post/update the summary so the PR shows the bot ran,
+		// and count the review: the engine did the work of checking.
+		log.Info("review: no reviewable files",
+			"ignored", diff.IgnoredCount, "no_patch", diff.NoPatchCount)
+	}
+
+	if err := e.Store.MarkRunning(ctx, rctx, payload.PRNumber, pr.HeadSHA); err != nil {
+		return err
+	}
+	checkRun, checkErr := e.GitHub.CreateCheckRun(ctx, installationID, repo, pr.HeadSHA)
+	if checkErr != nil {
+		// Check runs are status reporting, not the product: never fail
+		// a review because the check could not be created.
+		log.Warn("create check run failed", "error", checkErr)
+	}
+
+	result, model, err := e.runModel(ctx, rctx, pr, diff, incremental)
+	if err != nil {
+		_ = e.Store.MarkFailed(ctx, rctx, payload.PRNumber, pr.HeadSHA)
+		e.completeCheck(ctx, log, installationID, repo, checkRun, "neutral",
+			"Review could not complete",
+			"Niuna could not complete this review (model provider error). It will retry automatically; no action is needed.")
+		return err
+	}
+
+	// Inline comments first (one COMMENT review), then the summary,
+	// which discloses if inline posting failed. A 422 drops the inline
+	// comments and keeps the summary with findings listed.
+	inlinePosted := true
+	if len(result.Findings) > 0 {
+		err := e.GitHub.CreateReview(ctx, installationID, repo, payload.PRNumber,
+			pr.HeadSHA, InlineComments(result.Findings, rctx.Language))
+		if err != nil {
+			if githubapp.IsValidation(err) || githubapp.IsNotFound(err) {
+				log.Warn("inline review rejected; findings go in summary", "error", err)
+				inlinePosted = false
+			} else {
+				_ = e.Store.MarkFailed(ctx, rctx, payload.PRNumber, pr.HeadSHA)
+				e.completeCheck(ctx, log, installationID, repo, checkRun, "neutral",
+					"Review could not complete",
+					"Niuna could not post this review. It will retry automatically; no action is needed.")
+				return err
+			}
+		}
+	}
+
+	summary := RenderSummary(SummaryInput{
+		Language: rctx.Language, Result: result, Diff: diff,
+		Incremental: incremental, FallbackFullReview: fallback,
+		HeadSHA: pr.HeadSHA, Plan: rctx.Plan, Model: model,
+		InlinePosted: inlinePosted,
+	})
+	commentID, err := e.upsertSummary(ctx, installationID, repo, payload.PRNumber,
+		rctx.SummaryCommentID, summary)
+	if err != nil {
+		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
+			log.Warn("summary comment not postable; skipping", "error", err)
+			_ = e.Store.MarkSkipped(ctx, rctx, payload.PRNumber, pr.HeadSHA)
+			e.completeCheck(ctx, log, installationID, repo, checkRun, "neutral",
+				"Review skipped", "Niuna could not comment on this pull request.")
+			return nil
+		}
+		_ = e.Store.MarkFailed(ctx, rctx, payload.PRNumber, pr.HeadSHA)
+		return err
+	}
+
+	usageKind := jobs.TypeAutoReview
+	if job.Type == jobs.TypeIncrementalReview {
+		usageKind = jobs.TypeIncrementalReview
+	}
+	if err := e.Store.MarkCompleted(ctx, rctx, payload.PRNumber, pr.HeadSHA,
+		commentID, usageKind, payload.DeliveryID, model); err != nil {
+		return err
+	}
+	critical, warning, suggestion := SeverityCounts(result.Findings)
+	e.completeCheck(ctx, log, installationID, repo, checkRun, "success",
+		"Review complete",
+		fmt.Sprintf("Niuna reviewed this pull request: %d critical, %d warning, %d suggestion finding(s). See the summary comment for details.",
+			critical, warning, suggestion))
+	log.Info("review completed",
+		"head_sha", pr.HeadSHA, "incremental", incremental,
+		"files_reviewed", len(diff.Files), "files_skipped", len(diff.SkippedNames),
+		"critical", critical, "warning", warning, "suggestion", suggestion,
+		"model", model)
+	return nil
+}
+
+// runModel fetches rules files, builds the prompt, and tries the
+// tier's enabled models in priority order until one returns usable
+// structured output. Provider errors, timeouts, and malformed JSON
+// (after one repair retry on the same model) fall through to the next
+// model. All models failing returns an error for the job retry path;
+// no comment is posted. The succeeding model name is returned for
+// summary/metadata (never the key).
+func (e *Engine) runModel(ctx context.Context, rctx Context, pr githubapp.PullRequest, diff PreparedDiff, incremental bool) (Result, string, error) {
+	if len(diff.Files) == 0 {
+		summary := "This change only touches files Niuna does not review (lockfiles, generated code, binaries, or ignored paths), so there is nothing to review."
+		if rctx.Language == "bn" {
+			summary = "এই পরিবর্তনে শুধু এমন file আছে যেগুলো Niuna review করে না (lockfile, generated code, binary, বা ignore করা path), তাই review করার কিছু নেই।"
+		}
+		return Result{Summary: summary}, "", nil
+	}
+	models, err := e.loadModels(ctx, rctx.Plan)
+	if err != nil {
+		return Result{}, "", err
+	}
+	if len(models) == 0 {
+		return Result{}, "", fmt.Errorf(
+			"no enabled LLM model configured for tier %q (add one with: server llm-model add --tier %s ...)",
+			rctx.Plan, rctx.Plan)
+	}
+
+	rules := map[string]string{}
+	for _, rulesPath := range RulesFiles {
+		content, found, err := e.GitHub.GetFileContent(ctx, rctx.GitHubInstallationID,
+			rctx.RepoFullName, rulesPath, pr.HeadSHA, MaxRulesChars)
+		if err != nil {
+			// Rules context is best-effort; a fetch failure must not
+			// block the review itself.
+			e.logger().Warn("rules file fetch failed", "path", rulesPath, "error", err)
+			continue
+		}
+		if found && content != "" {
+			rules[rulesPath] = content
+		}
+	}
+
+	messages := BuildMessages(PromptInput{
+		Language: rctx.Language, PRTitle: pr.Title, PRBody: pr.Body,
+		Incremental: incremental, CustomInstructions: rctx.CustomInstructions,
+		RulesFiles: rules, Diff: diff,
+	})
+
+	var lastErr error
+	for _, model := range models {
+		result, err := e.tryModel(ctx, model, messages, diff)
+		if err == nil {
+			return result, model.Model, nil
+		}
+		if ctx.Err() != nil {
+			return Result{}, "", ctx.Err()
+		}
+		e.logger().Warn("llm model failed; trying next",
+			"tier", rctx.Plan, "label", model.Label, "model", model.Model, "error", err)
+		lastErr = err
+	}
+	return Result{}, "", fmt.Errorf("all %d LLM model(s) for tier %q failed: %w",
+		len(models), rctx.Plan, lastErr)
+}
+
+// tryModel runs one model: decrypt key, complete, parse, one JSON
+// repair retry on the same model.
+func (e *Engine) tryModel(ctx context.Context, model ModelConfig, messages []llm.Message, diff PreparedDiff) (Result, error) {
+	if e.Box == nil {
+		return Result{}, fmt.Errorf("AUTH_ENCRYPTION_KEY is not configured; cannot decrypt LLM API keys")
+	}
+	apiKey, err := e.Box.Decrypt(model.APIKeyEncrypted)
+	if err != nil {
+		return Result{}, fmt.Errorf("model %q: %w", model.Label, err)
+	}
+	client, err := e.newLLMClient(model.BaseURL, apiKey,
+		time.Duration(model.TimeoutSeconds)*time.Second)
+	if err != nil {
+		return Result{}, err
+	}
+	params := llm.Params{
+		Temperature:     model.Temperature,
+		MaxOutputTokens: model.MaxOutputTokens,
+	}
+	raw, err := client.Complete(ctx, model.Model, messages, params)
+	if err != nil {
+		return Result{}, err
+	}
+	result, err := ParseResult(raw, diff)
+	if err != nil {
+		repair := append(append([]llm.Message{}, messages...),
+			llm.Message{Role: "assistant", Content: raw},
+			llm.Message{Role: "user", Content: "That was not valid JSON in the required shape. Respond again with ONLY the JSON object: {\"summary\": \"...\", \"findings\": [{\"path\": \"...\", \"line\": 1, \"severity\": \"warning\", \"title\": \"...\", \"body\": \"...\"}]}"})
+		raw, err = client.Complete(ctx, model.Model, repair, params)
+		if err != nil {
+			return Result{}, err
+		}
+		result, err = ParseResult(raw, diff)
+		if err != nil {
+			return Result{}, fmt.Errorf("model returned unusable output: %w", err)
+		}
+	}
+	return result, nil
+}
+
+func (e *Engine) newLLMClient(baseURL, apiKey string, timeout time.Duration) (LLM, error) {
+	if e.NewLLMClient != nil {
+		return e.NewLLMClient(baseURL, apiKey, timeout)
+	}
+	if timeout <= 0 {
+		timeout = 180 * time.Second
+	}
+	return llm.NewClient(baseURL, apiKey, llm.Options{
+		HTTPClient: &http.Client{Timeout: timeout},
+	})
+}
+
+// loadModels returns enabled models for a tier, cached for
+// ModelCacheTTL so admin changes apply without a restart.
+func (e *Engine) loadModels(ctx context.Context, tier string) ([]ModelConfig, error) {
+	ttl := e.ModelCacheTTL
+	if ttl <= 0 {
+		ttl = 45 * time.Second
+	}
+	e.mu.Lock()
+	if e.models != nil && time.Since(e.modelsAt[tier]) < ttl {
+		models := e.models[tier]
+		e.mu.Unlock()
+		return models, nil
+	}
+	e.mu.Unlock()
+
+	models, err := e.Store.LoadModels(ctx, tier)
+	if err != nil {
+		return nil, err
+	}
+	e.mu.Lock()
+	if e.models == nil {
+		e.models = map[string][]ModelConfig{}
+		e.modelsAt = map[string]time.Time{}
+	}
+	e.models[tier] = models
+	e.modelsAt[tier] = time.Now()
+	e.mu.Unlock()
+	return models, nil
+}
+
+// upsertSummary edits the stored summary comment in place, recreating it
+// when it was deleted (404).
+func (e *Engine) upsertSummary(ctx context.Context, installationID int64, repo string, prNumber int, existingID int64, body string) (int64, error) {
+	if existingID > 0 {
+		err := e.GitHub.UpdateIssueComment(ctx, installationID, repo, existingID, body)
+		if err == nil {
+			return existingID, nil
+		}
+		if !githubapp.IsNotFound(err) {
+			return 0, err
+		}
+	}
+	return e.GitHub.CreateIssueComment(ctx, installationID, repo, prNumber, body)
+}
+
+func (e *Engine) completeCheck(ctx context.Context, log *slog.Logger, installationID int64, repo string, checkRun githubapp.CheckRun, conclusion, title, summary string) {
+	if checkRun.ID == 0 {
+		return
+	}
+	if err := e.GitHub.CompleteCheckRun(ctx, installationID, repo, checkRun.ID,
+		conclusion, title, summary); err != nil {
+		log.Warn("complete check run failed", "error", err)
+	}
+}
+
+func (e *Engine) logger() *slog.Logger {
+	if e.Logger != nil {
+		return e.Logger
+	}
+	return slog.Default()
+}

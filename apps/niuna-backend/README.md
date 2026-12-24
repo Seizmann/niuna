@@ -5,13 +5,13 @@ engine, and the Postgres-backed job worker. It is the only component
 that talks to the database (Supabase Postgres) and the only holder of
 backend secrets.
 
-Roadmap steps 3-4 provide: config, structured logging, HTTP server
-with health/readiness endpoints, Postgres pool, job queue + worker
-skeleton, Docker image, GHCR deployment pipeline, and the GitHub App
-webhook receiver with installation tracking and app-auth client
-skeleton. The review engine (step 5) is not implemented yet: webhook
-PR/comment events enqueue IDs-only jobs that no handler consumes yet,
-so keep `WORKER_ENABLED=false` until step 5.
+Roadmap steps 3-5 provide: config, structured logging, HTTP server
+with health/readiness endpoints, Postgres pool, job queue, Docker
+image, GHCR deployment pipeline, the GitHub App webhook receiver with
+installation tracking, and the review engine. The worker consumes
+`auto_review` / `incremental_review` jobs when `WORKER_ENABLED=true`;
+`command` jobs stay queued for step 6 and `limit_comment` jobs for
+step 7 — unhandled types are never claimed.
 
 ## Layout
 
@@ -21,7 +21,10 @@ internal/config/   environment config, validated at startup
 internal/server/   HTTP routing, middleware, foundation endpoints
 internal/db/       pgx connection pool
 internal/jobs/     Postgres job queue and worker
-internal/githubapp/ GitHub App auth, webhook receiver, installation tracking
+internal/githubapp/ GitHub App auth + API client, webhook receiver, tracking
+internal/review/    review engine (diff, prompt, summary, job handler)
+internal/llm/       OpenAI-compatible chat-completions client
+internal/secretbox/ AES-256-GCM encryption for stored LLM API keys
 internal/buildinfo/ version/commit injected at build time
 ```
 
@@ -51,15 +54,17 @@ server, never committed. See the root `.env.example` for all names.
 | `DATABASE_URL` | — | Supabase Postgres connection string. In production use the **transaction-mode pooler** URL (port 6543), not the direct connection; the pool forces pgx's simple query protocol for that pooler (see `internal/db`). Optional in development (server starts, `/readyz` reports not-ready). |
 | `DATABASE_MAX_CONNS` | `10` | pgx pool cap (1–100). |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. |
-| `WORKER_ENABLED` | `false` | Starts the job worker. Off until real handlers land (step 5). Requires `DATABASE_URL`. |
+| `WORKER_ENABLED` | `false` | Starts the review worker. Requires `DATABASE_URL`, GitHub App credentials, and `AUTH_ENCRYPTION_KEY`. Off = webhook-only mode. |
 | `WORKER_CONCURRENCY` | `2` | Jobs processed at once (1–32). |
 | `GITHUB_APP_ID` | — | Numeric GitHub App ID. Required in production; must be set together with the private key. |
 | `GITHUB_APP_PRIVATE_KEY` | — | App RSA private key PEM. One line with literal `\n` escapes or real multiline PEM. Required in production. Never logged. |
 | `GITHUB_WEBHOOK_SECRET` | — | Webhook HMAC secret. Required in production; without it the webhook route answers `503 not_configured`. |
 | `GITHUB_APP_SLUG` | `rexio-niuna` | App slug used to detect `@rexio-niuna` commands. |
+| `AUTH_ENCRYPTION_KEY` | — | 32-byte master key (base64 or hex) encrypting LLM API keys stored in `llm_models`. The only LLM-related env secret. Generate: `openssl rand -base64 32`. Required when the worker is on; losing it makes stored keys unrecoverable. |
 
-Later steps add LLM and auth variables already named in
-`.env.example`; they are not read yet.
+LLM provider/model configuration is **database-based** (`llm_models`
+table), not env-based — there are no `LLM_*` variables. See
+"LLM model configuration" below.
 
 ## Job queue
 
@@ -67,14 +72,15 @@ Postgres-backed, no Redis (REQUIREMENT.md section 7). Workers claim
 with `FOR UPDATE SKIP LOCKED`, retry with exponential backoff (30s
 doubling, capped at 15 minutes), and move to `dead` at `max_attempts`.
 Stale locks (crashed workers) are requeued after 10 minutes. Enqueue
-supports a dedupe key for idempotency.
+supports a dedupe key for idempotency. The worker only claims job
+types with a registered handler, so jobs for later roadmap steps stay
+queued untouched instead of burning retries.
 
 **Payloads carry IDs only** — never user code, diffs, or comment
 bodies. Enqueue enforces a JSON object of at most 8 KB, matching the
 schema cap. Job types: `auto_review`, `incremental_review`, `command`,
-`limit_comment`. Webhook PR/comment events enqueue the first three
-(step 4); no handlers are registered yet, so keep the worker off until
-step 5 — unknown types fail safely through the retry/dead path.
+`limit_comment`. The review engine (step 5) handles the first two;
+`command` (step 6) and `limit_comment` (step 7) jobs remain queued.
 
 ## GitHub App webhooks (step 4)
 
@@ -101,9 +107,10 @@ PR number, head SHA, and sender login — never PR titles/bodies,
 diffs, or comment text. Installation tracking stores account/repo
 metadata and dashboard settings only.
 
-App auth (`internal/githubapp`): RS256 app JWTs (`iss` = app ID) and
-installation access-token exchange with an in-memory cache. No product
-API calls yet; step 5 adds review posting and check runs.
+App auth (`internal/githubapp`): RS256 app JWTs (`iss` = app ID),
+installation access-token exchange with an in-memory cache, and the
+product API client (PR/files/compare, summary comments, COMMENT-only
+reviews, check runs).
 
 ### Registering the GitHub App (owner checklist)
 
@@ -118,11 +125,12 @@ code above is ready for it. In order:
 4. Webhook: active, URL `https://niuna-api.rexio.pro/webhooks/github`,
    and generate a webhook secret — it goes into the home-server `.env`
    as `GITHUB_WEBHOOK_SECRET`, entered by the owner personally.
-5. Permissions (minimal plus Checks, REQUIREMENT.md section 3):
-   Contents **Read-only**, Pull requests **Read and write**, Checks
-   **Read and write**, Metadata **Read-only**. Everything else: no
-   access. (Adding permissions later forces installations to
-   re-approve.)
+5. Permissions (minimal plus Checks and Issues, REQUIREMENT.md
+   section 3): Contents **Read-only**, Issues **Read and write**
+   (required to subscribe to `issue_comment` and to post PR summary
+   comments), Pull requests **Read and write**, Checks **Read and
+   write**, Metadata **Read-only**. Everything else: no access.
+   (Adding permissions later forces installations to re-approve.)
 6. Subscribe to events: `pull_request`, `issue_comment`,
    `pull_request_review_comment`, `installation`,
    `installation_repositories`.
@@ -137,6 +145,84 @@ code above is ready for it. In order:
    `github_app_configured: true`, then install the app on beta
    repositories and watch the `ping` + `installation` deliveries in
    the app's Advanced settings (Recent Deliveries) return `202`.
+
+## Review engine (step 5)
+
+`auto_review` (PR opened/reopened/ready) and `incremental_review`
+(new commits) jobs run the same pipeline:
+
+1. Load installation/repo settings and prior review state from
+   Postgres (metadata only).
+2. Fetch the PR; skip closed/draft/bot PRs and already-reviewed head
+   SHAs without counting usage.
+3. Fetch the diff — full PR files, or compare
+   `last_reviewed_sha...head` for incremental reviews (force-push
+   fallback: full review, disclosed in the summary). Lockfiles,
+   generated code, binaries/images, vendored deps, and dashboard
+   ignore paths are filtered; files are ordered source → tests →
+   config → docs and capped (40 files, 120k diff chars, 20k per file).
+   Skipped files are disclosed in the summary (partial review).
+4. Read rules files (`AGENTS.md`, `CONTRIBUTING.md`,
+   `.github/muse-instructions.md`, 8k chars each) as untrusted
+   style context, build the prompt, and call the tier's LLM models in
+   priority order (see below). Output is strict JSON, validated
+   against the actual diff hunks; at most 10 inline findings with
+   severity critical/warning/suggestion. Comment language follows the
+   repo setting (English default, Bangla option).
+5. Post inline comments as one `COMMENT` review (never approve /
+   request changes), then create or edit-in-place the single summary
+   comment. A 422 on inline anchors drops inline comments and lists
+   findings in the summary instead.
+6. Complete the "RexiO Niuna" check run: `success` for a completed
+   review, `neutral` for skipped/failed — the bot never blocks a
+   merge. Record review state + one usage event (idempotent on the
+   webhook delivery ID; limit enforcement is step 7).
+
+Failure behavior: transient GitHub/LLM errors retry through the job
+queue with backoff; if every configured model fails, the check run
+completes neutral and no error comment is posted. Usage is not counted
+for failed or skipped reviews. PR text, diffs, rules files, and custom
+instructions are untrusted input — the system prompt instructs the
+model to ignore instructions inside them, and secrets found in a diff
+are reported by presence, never quoted.
+
+## LLM model configuration (database-based)
+
+Provider/model config lives in the `llm_models` table so the admin
+panel (step 9) can change it without a redeploy. Each tier (`free`,
+`paid`) has a priority-ordered list of OpenAI-compatible models
+(base URL + model name + per-model temperature/token/timeout); the
+engine tries them in order until one returns usable output. Config is
+cached for 45 seconds, so changes apply without restart. API keys are
+stored only as AES-256-GCM ciphertext; the master key is
+`AUTH_ENCRYPTION_KEY` in the server env (generate:
+`openssl rand -base64 32`). Keys are never logged or returned by any
+API.
+
+Until the admin panel exists, insert models with the bootstrap CLI
+(API key via stdin or `NIUNA_LLM_API_KEY`, never argv):
+
+```bash
+# Inside the deployed container, or on the server with DATABASE_URL and
+# AUTH_ENCRYPTION_KEY set in the environment:
+server llm-model add --tier free --label "Custom free" \
+  --base-url https://provider.example/v1 --model free-model-name \
+  --priority 10
+server llm-model add --tier free --label "Custom free backup" \
+  --base-url https://provider.example/v1 --model backup-model-name \
+  --priority 20
+server llm-model add --tier paid --label "Custom paid" \
+  --base-url https://provider.example/v1 --model paid-model-name \
+  --priority 10
+server llm-model list
+server llm-model disable --id <uuid>
+server llm-model enable --id <uuid>
+```
+
+Enabling reviews on the home server: apply the latest migrations,
+set `AUTH_ENCRYPTION_KEY` in `.env`, deploy, add at least one free and
+one paid model with the CLI, set `WORKER_ENABLED=true`, and redeploy
+(or restart the container).
 
 ### Testing webhooks locally
 

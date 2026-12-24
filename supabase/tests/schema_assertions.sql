@@ -15,12 +15,13 @@ declare
   t text;
   expected_tables text[] := array[
     'users', 'installations', 'repositories', 'usage_events',
-    'reviews', 'subscriptions', 'jobs'
+    'reviews', 'subscriptions', 'jobs', 'llm_models'
   ];
   expected_indexes text[] := array[
     'installations_account_idx', 'repositories_active_idx',
     'usage_events_installation_created_idx', 'reviews_repository_idx',
-    'subscriptions_provider_subscription_key', 'jobs_claim_idx'
+    'subscriptions_provider_subscription_key', 'jobs_claim_idx',
+    'llm_models_tier_priority_idx'
   ];
   idx text;
 begin
@@ -48,6 +49,18 @@ begin
                           'review_body', 'file_content', 'source')
   ) then
     raise exception 'forbidden content column found (metadata-only rule)';
+  end if;
+
+  -- LLM config: API key exists only as bytea ciphertext.
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'llm_models'
+                   and column_name = 'api_key_encrypted' and data_type = 'bytea') then
+    raise exception 'llm_models.api_key_encrypted must be bytea ciphertext';
+  end if;
+  if exists (select 1 from information_schema.columns
+             where table_schema = 'public' and table_name = 'llm_models'
+               and column_name in ('api_key', 'api_key_plaintext', 'key')) then
+    raise exception 'llm_models must not have a plaintext key column';
   end if;
 
   -- Unique GitHub IDs.
