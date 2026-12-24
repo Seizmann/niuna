@@ -370,7 +370,9 @@ Order is a **DEFAULT** proposal; Sijan approves the final order.
    limit comments (7a, implemented), paid plan billing with the
    chosen payment provider (7b).
 8. Website: landing, pricing, GitHub sign-in, dashboard with usage
-   and per-repo settings, docs, privacy/terms.
+   and per-repo settings, docs, privacy/terms. (8a landing +
+   dashboard UI implemented per the owner's Figma design with a mock
+   data layer; 8b wires GitHub sign-in and live data.)
 9. Admin app: installations, usage, revenue/cost overview, blocking,
    TOTP login.
 10. Beta on Sijan's own repositories; tune review quality and noise.
