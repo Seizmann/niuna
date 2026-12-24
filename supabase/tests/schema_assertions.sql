@@ -19,7 +19,9 @@ declare
   ];
   expected_indexes text[] := array[
     'installations_account_idx', 'repositories_active_idx',
-    'usage_events_installation_created_idx', 'reviews_repository_idx',
+    'usage_events_installation_created_idx',
+    'usage_events_installation_status_completed_idx',
+    'reviews_repository_idx',
     'subscriptions_provider_subscription_key', 'jobs_claim_idx',
     'llm_models_tier_priority_idx'
   ];
@@ -56,6 +58,61 @@ begin
                  where table_schema = 'public' and table_name = 'installations'
                    and column_name = 'repository_selection' and data_type = 'text') then
     raise exception 'installations.repository_selection must be text';
+  end if;
+
+  -- Usage claim/finalize state.
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'usage_events'
+                   and column_name = 'status' and data_type = 'text'
+                   and is_nullable = 'NO') then
+    raise exception 'usage_events.status must be non-null text';
+  end if;
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'usage_events'
+                   and column_name = 'completed_at'
+                   and data_type = 'timestamp with time zone') then
+    raise exception 'usage_events.completed_at must be timestamptz';
+  end if;
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'usage_events'
+                   and column_name = 'claim_token' and data_type = 'text') then
+    raise exception 'usage_events.claim_token must be text';
+  end if;
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'usage_events'
+                   and column_name = 'claim_expires_at'
+                   and data_type = 'timestamp with time zone') then
+    raise exception 'usage_events.claim_expires_at must be timestamptz';
+  end if;
+  if not exists (select 1 from pg_constraint
+                 where conrelid = 'public.usage_events'::regclass
+                   and conname = 'usage_events_status_completed_at_check') then
+    raise exception 'usage_events claim constraint missing';
+  end if;
+  -- No legacy row may retain a NULL or otherwise invalid status:
+  -- a CHECK alone would let NULL through as unknown, so the
+  -- migration backfills NULLs and sets status NOT NULL explicitly.
+  if exists (select 1 from public.usage_events
+             where status is null
+                or status not in ('pending', 'completed')) then
+    raise exception 'usage row with null or invalid status';
+  end if;
+  -- Legacy pending rows must have been reconciled by the migration
+  -- into takeover-eligible claims before the constraint validated.
+  if exists (select 1 from public.usage_events
+             where status = 'pending'
+               and (completed_at is not null
+                    or claim_token is null
+                    or claim_token = ''
+                    or claim_expires_at is null)) then
+    raise exception 'pending usage row without claim lease';
+  end if;
+  if exists (select 1 from public.usage_events
+             where status = 'completed'
+               and (completed_at is null
+                    or claim_token is not null
+                    or claim_expires_at is not null)) then
+    raise exception 'completed usage row with claim fields set';
   end if;
 
   -- LLM config: API key exists only as bytea ciphertext.
@@ -158,14 +215,58 @@ begin
     (v_installation, v_repo1, 'incremental_review', 1, 'delivery-2'),
     (v_installation, v_repo2, 'command_summary', 7, 'delivery-3');
 
+  -- A pending command claim is not counted usage.
+  insert into public.usage_events
+    (installation_id, repository_id, kind, pr_number, github_delivery_id,
+     status, completed_at, claim_token, claim_expires_at)
+  values (v_installation, v_repo1, 'command_review', 1, 'delivery-pending',
+          'pending', null, 'owner-token', now() + interval '90 seconds');
+
+  -- A pending claim without an owner lease is rejected.
+  begin
+    insert into public.usage_events
+      (installation_id, repository_id, kind, pr_number, github_delivery_id,
+       status, completed_at)
+    values (v_installation, v_repo1, 'command_review', 1,
+            'delivery-pending-no-lease', 'pending', null);
+    raise exception 'pending usage without claim lease was not rejected';
+  exception when check_violation then
+    null; -- expected
+  end;
+
   select count(*) into v_count
   from public.usage_events ue
   join public.installations i on i.id = ue.installation_id
   where ue.installation_id = v_installation
-    and ue.created_at >= i.cycle_started_at;
+    and ue.status = 'completed'
+    and ue.completed_at >= i.cycle_started_at;
   if v_count <> 3 then
     raise exception 'cycle usage count expected 3, got %', v_count;
   end if;
+
+  -- Invalid usage status / inconsistent completion time rejected.
+  begin
+    insert into public.usage_events
+      (installation_id, kind, github_delivery_id, status)
+    values (v_installation, 'auto_review', 'delivery-null-status', null);
+    raise exception 'null usage status was not rejected';
+  exception when not_null_violation then
+    null; -- expected
+  end;
+  begin
+    update public.usage_events set status = 'counted'
+    where github_delivery_id = 'delivery-pending';
+    raise exception 'invalid usage status was not rejected';
+  exception when check_violation then
+    null; -- expected
+  end;
+  begin
+    update public.usage_events set completed_at = now()
+    where github_delivery_id = 'delivery-pending';
+    raise exception 'pending usage with completed_at was not rejected';
+  exception when check_violation then
+    null; -- expected
+  end;
 
   -- Duplicate delivery id must be rejected (idempotent counting).
   begin

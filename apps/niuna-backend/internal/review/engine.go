@@ -28,6 +28,10 @@ type GitHub interface {
 	CreateReview(ctx context.Context, installationID int64, repoFullName string, number int, commitSHA string, comments []githubapp.InlineComment) error
 	CreateCheckRun(ctx context.Context, installationID int64, repoFullName, headSHA string) (githubapp.CheckRun, error)
 	CompleteCheckRun(ctx context.Context, installationID int64, repoFullName string, checkRunID int64, conclusion, title, summary string) error
+	GetIssueComment(ctx context.Context, installationID int64, repoFullName string, commentID int64) (githubapp.Comment, error)
+	GetReviewComment(ctx context.Context, installationID int64, repoFullName string, commentID int64) (githubapp.Comment, error)
+	ListIssueComments(ctx context.Context, installationID int64, repoFullName string, number int) ([]githubapp.Comment, error)
+	RepositoryPermission(ctx context.Context, installationID int64, repoFullName, username string) (string, error)
 }
 
 // LLM is the slice of the LLM client the engine uses.
@@ -59,22 +63,47 @@ type Engine struct {
 
 // jobPayload mirrors the IDs-only payload the webhook enqueues.
 type jobPayload struct {
+	Event                string `json:"event"`
 	DeliveryID           string `json:"delivery_id"`
 	GitHubInstallationID int64  `json:"github_installation_id"`
 	GitHubRepositoryID   int64  `json:"github_repository_id"`
 	RepositoryFullName   string `json:"repository_full_name"`
 	PRNumber             int    `json:"pr_number"`
 	HeadSHA              string `json:"head_sha"`
+	// Command jobs only. The triggering comment body is never stored;
+	// the handler re-fetches it by ID.
+	CommentID   int64  `json:"comment_id"`
+	Command     string `json:"command"`
+	SenderLogin string `json:"sender_login"`
 }
 
 var shaPattern = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 
-// Handle processes one review job. Returning an error retries the job
-// with queue backoff (transient GitHub/LLM failures); permanent skips
-// (closed/draft/bot PR, inactive repo, already-reviewed SHA) return nil
-// without counting usage. Error text is stored in jobs.last_error and
-// must never contain secrets, prompts, or user code.
+// reviewOptions controls one review run. The review command forces a
+// fresh full review (forceFull) even when the head SHA was already
+// reviewed, and records usage as command_review.
+type reviewOptions struct {
+	forceFull bool
+	usageKind string
+	// command marks a review-command run whose delivery ID was
+	// claimed as pending usage before execution; claimToken is the
+	// exclusive owner token guarding finalize/release.
+	command    bool
+	claimToken string
+}
+
+// Handle processes one auto/incremental review job.
 func (e *Engine) Handle(ctx context.Context, job jobs.Job) error {
+	return e.handleReview(ctx, job, reviewOptions{})
+}
+
+// handleReview processes one review job. Returning an error retries the
+// job with queue backoff (transient GitHub/LLM failures); permanent
+// skips (closed/draft/bot PR, inactive repo, already-reviewed SHA for
+// automatic reviews) return nil without counting usage. Error text is
+// stored in jobs.last_error and must never contain secrets, prompts, or
+// user code.
+func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOptions) error {
 	var payload jobPayload
 	if err := json.Unmarshal(job.Payload, &payload); err != nil {
 		return fmt.Errorf("parse review job payload: %w", err)
@@ -91,6 +120,9 @@ func (e *Engine) Handle(ctx context.Context, job jobs.Job) error {
 		payload.GitHubInstallationID, payload.GitHubRepositoryID, payload.PRNumber)
 	if errors.Is(err, ErrUnknownContext) {
 		log.Warn("review skipped: installation or repository not tracked")
+		if opts.command {
+			e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
+		}
 		return nil
 	}
 	if err != nil {
@@ -100,6 +132,9 @@ func (e *Engine) Handle(ctx context.Context, job jobs.Job) error {
 		!rctx.RepoActive || !rctx.RepoEnabled {
 		log.Info("review skipped: installation or repository inactive",
 			"installation_status", rctx.InstallationStatus)
+		if opts.command {
+			e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
+		}
 		return nil
 	}
 	repo := rctx.RepoFullName
@@ -112,6 +147,9 @@ func (e *Engine) Handle(ctx context.Context, job jobs.Job) error {
 	if err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("review skipped: pull request not accessible", "error", err)
+			if opts.command {
+				e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
+			}
 			return nil
 		}
 		return err
@@ -124,17 +162,50 @@ func (e *Engine) Handle(ctx context.Context, job jobs.Job) error {
 		if shaPattern.MatchString(pr.HeadSHA) {
 			_ = e.Store.MarkSkipped(ctx, rctx, payload.PRNumber, pr.HeadSHA)
 		}
+		if opts.command {
+			e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
+		}
 		return nil
+	}
+
+	// Command partial-failure recovery: the summary for this delivery
+	// is already posted but MarkCompleted (review state + usage
+	// finalize) failed. Finalize only — never force a second review,
+	// duplicate inline comments, or count usage twice.
+	if opts.command {
+		existing, found, err := e.findDeliveryComment(ctx, installationID, repo,
+			payload.PRNumber, payload.DeliveryID)
+		if err != nil {
+			if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
+				log.Warn("review skipped: comments not accessible", "error", err)
+				e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
+				return nil
+			}
+			return err
+		}
+		if found {
+			headSHA, ok := parseReviewDeliveryMarker(existing.Body, payload.DeliveryID)
+			if !ok {
+				headSHA = pr.HeadSHA
+			}
+			if err := e.Store.MarkCompleted(ctx, rctx, payload.PRNumber, headSHA,
+				existing.ID, opts.usageKind, payload.DeliveryID, "", opts.claimToken); err != nil {
+				return err
+			}
+			log.Info("review command completed: finalized previously posted summary",
+				"head_sha", headSHA)
+			return nil
+		}
 	}
 	// Idempotency: this exact head was already reviewed (duplicate
 	// delivery, redelivery, or a synchronize that changed nothing).
-	if rctx.LastReviewedSHA != "" && rctx.LastReviewedSHA == pr.HeadSHA &&
-		rctx.ReviewStatus == "completed" {
+	if !opts.forceFull && rctx.LastReviewedSHA != "" &&
+		rctx.LastReviewedSHA == pr.HeadSHA && rctx.ReviewStatus == "completed" {
 		log.Info("review skipped: head already reviewed", "head_sha", pr.HeadSHA)
 		return nil
 	}
 
-	incremental := job.Type == jobs.TypeIncrementalReview &&
+	incremental := !opts.forceFull && job.Type == jobs.TypeIncrementalReview &&
 		rctx.LastReviewedSHA != "" && rctx.LastReviewedSHA != pr.HeadSHA
 	fallback := false
 	var files []githubapp.PRFile
@@ -156,6 +227,9 @@ func (e *Engine) Handle(ctx context.Context, job jobs.Job) error {
 	if err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("review skipped: diff not accessible", "error", err)
+			if opts.command {
+				e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
+			}
 			return nil
 		}
 		return err
@@ -210,17 +284,24 @@ func (e *Engine) Handle(ctx context.Context, job jobs.Job) error {
 		}
 	}
 
-	summary := RenderSummary(SummaryInput{
+	summaryInput := SummaryInput{
 		Language: rctx.Language, Result: result, Diff: diff,
 		Incremental: incremental, FallbackFullReview: fallback,
 		HeadSHA: pr.HeadSHA, Plan: rctx.Plan,
 		InlinePosted: inlinePosted,
-	})
+	}
+	if opts.command {
+		summaryInput.DeliveryID = payload.DeliveryID
+	}
+	summary := RenderSummary(summaryInput)
 	commentID, err := e.upsertSummary(ctx, installationID, repo, payload.PRNumber,
 		rctx.SummaryCommentID, summary)
 	if err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("summary comment not postable; skipping", "error", err)
+			if opts.command {
+				e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
+			}
 			_ = e.Store.MarkSkipped(ctx, rctx, payload.PRNumber, pr.HeadSHA)
 			e.completeCheck(ctx, log, installationID, repo, checkRun, "neutral",
 				"Review skipped", "Niuna could not comment on this pull request.")
@@ -230,12 +311,15 @@ func (e *Engine) Handle(ctx context.Context, job jobs.Job) error {
 		return err
 	}
 
-	usageKind := jobs.TypeAutoReview
-	if job.Type == jobs.TypeIncrementalReview {
-		usageKind = jobs.TypeIncrementalReview
+	usageKind := opts.usageKind
+	if usageKind == "" {
+		usageKind = jobs.TypeAutoReview
+		if job.Type == jobs.TypeIncrementalReview {
+			usageKind = jobs.TypeIncrementalReview
+		}
 	}
 	if err := e.Store.MarkCompleted(ctx, rctx, payload.PRNumber, pr.HeadSHA,
-		commentID, usageKind, payload.DeliveryID, model); err != nil {
+		commentID, usageKind, payload.DeliveryID, model, opts.claimToken); err != nil {
 		return err
 	}
 	critical, warning, suggestion := SeverityCounts(result.Findings)
@@ -251,13 +335,60 @@ func (e *Engine) Handle(ctx context.Context, job jobs.Job) error {
 	return nil
 }
 
-// runModel fetches rules files, builds the prompt, and tries the
-// tier's enabled models in priority order until one returns usable
-// structured output. Provider errors, timeouts, and malformed JSON
-// (after one repair retry on the same model) fall through to the next
-// model. All models failing returns an error for the job retry path;
-// no comment is posted. The succeeding model name is returned only for
-// internal metadata/logging, never for public GitHub output (never the key).
+// fetchRules reads repository rules files as untrusted style context.
+// Best-effort: a fetch failure never blocks the job itself.
+func (e *Engine) fetchRules(ctx context.Context, rctx Context, headSHA string) map[string]string {
+	rules := map[string]string{}
+	for _, rulesPath := range RulesFiles {
+		content, found, err := e.GitHub.GetFileContent(ctx, rctx.GitHubInstallationID,
+			rctx.RepoFullName, rulesPath, headSHA, MaxRulesChars)
+		if err != nil {
+			e.logger().Warn("rules file fetch failed", "path", rulesPath, "error", err)
+			continue
+		}
+		if found && content != "" {
+			rules[rulesPath] = content
+		}
+	}
+	return rules
+}
+
+// runStructured tries the tier's enabled models in priority order until
+// one returns output parse accepts. Provider errors, timeouts, and
+// malformed JSON (after one repair retry on the same model) fall
+// through to the next model. The succeeding model name is returned only
+// for internal metadata/logging, never for public GitHub output.
+func runStructured[T any](e *Engine, ctx context.Context, rctx Context,
+	messages []llm.Message, repairInstruction string,
+	parse func(string) (T, error)) (T, string, error) {
+	var zero T
+	models, err := e.loadModels(ctx, rctx.Plan)
+	if err != nil {
+		return zero, "", err
+	}
+	if len(models) == 0 {
+		return zero, "", fmt.Errorf(
+			"no enabled LLM model configured for tier %q (add one with: server llm-model add --tier %s ...)",
+			rctx.Plan, rctx.Plan)
+	}
+	var lastErr error
+	for _, model := range models {
+		result, err := e.tryModel(ctx, model, messages, repairInstruction, parse)
+		if err == nil {
+			return result, model.Model, nil
+		}
+		if ctx.Err() != nil {
+			return zero, "", ctx.Err()
+		}
+		e.logger().Warn("llm model failed; trying next",
+			"tier", rctx.Plan, "label", model.Label, "model", model.Model, "error", err)
+		lastErr = err
+	}
+	return zero, "", fmt.Errorf("all %d LLM model(s) for tier %q failed: %w",
+		len(models), rctx.Plan, lastErr)
+}
+
+// runModel builds the review prompt and runs it through runStructured.
 func (e *Engine) runModel(ctx context.Context, rctx Context, pr githubapp.PullRequest, diff PreparedDiff, incremental bool) (Result, string, error) {
 	if len(diff.Files) == 0 {
 		summary := "This change only touches files Niuna does not review (lockfiles, generated code, binaries, or ignored paths), so there is nothing to review."
@@ -266,68 +397,33 @@ func (e *Engine) runModel(ctx context.Context, rctx Context, pr githubapp.PullRe
 		}
 		return Result{Summary: summary}, "", nil
 	}
-	models, err := e.loadModels(ctx, rctx.Plan)
-	if err != nil {
-		return Result{}, "", err
-	}
-	if len(models) == 0 {
-		return Result{}, "", fmt.Errorf(
-			"no enabled LLM model configured for tier %q (add one with: server llm-model add --tier %s ...)",
-			rctx.Plan, rctx.Plan)
-	}
-
-	rules := map[string]string{}
-	for _, rulesPath := range RulesFiles {
-		content, found, err := e.GitHub.GetFileContent(ctx, rctx.GitHubInstallationID,
-			rctx.RepoFullName, rulesPath, pr.HeadSHA, MaxRulesChars)
-		if err != nil {
-			// Rules context is best-effort; a fetch failure must not
-			// block the review itself.
-			e.logger().Warn("rules file fetch failed", "path", rulesPath, "error", err)
-			continue
-		}
-		if found && content != "" {
-			rules[rulesPath] = content
-		}
-	}
-
 	messages := BuildMessages(PromptInput{
 		Language: rctx.Language, PRTitle: pr.Title, PRBody: pr.Body,
 		Incremental: incremental, CustomInstructions: rctx.CustomInstructions,
-		RulesFiles: rules, Diff: diff,
+		RulesFiles: e.fetchRules(ctx, rctx, pr.HeadSHA), Diff: diff,
 	})
-
-	var lastErr error
-	for _, model := range models {
-		result, err := e.tryModel(ctx, model, messages, diff)
-		if err == nil {
-			return result, model.Model, nil
-		}
-		if ctx.Err() != nil {
-			return Result{}, "", ctx.Err()
-		}
-		e.logger().Warn("llm model failed; trying next",
-			"tier", rctx.Plan, "label", model.Label, "model", model.Model, "error", err)
-		lastErr = err
-	}
-	return Result{}, "", fmt.Errorf("all %d LLM model(s) for tier %q failed: %w",
-		len(models), rctx.Plan, lastErr)
+	return runStructured(e, ctx, rctx, messages,
+		`That was not valid JSON in the required shape. Respond again with ONLY the JSON object: {"summary": "...", "findings": [{"path": "...", "line": 1, "severity": "warning", "title": "...", "body": "..."}]}`,
+		func(raw string) (Result, error) { return ParseResult(raw, diff) })
 }
 
 // tryModel runs one model: decrypt key, complete, parse, one JSON
 // repair retry on the same model.
-func (e *Engine) tryModel(ctx context.Context, model ModelConfig, messages []llm.Message, diff PreparedDiff) (Result, error) {
+func (e *Engine) tryModel[T any](ctx context.Context, model ModelConfig,
+	messages []llm.Message, repairInstruction string,
+	parse func(string) (T, error)) (T, error) {
+	var zero T
 	if e.Box == nil {
-		return Result{}, fmt.Errorf("AUTH_ENCRYPTION_KEY is not configured; cannot decrypt LLM API keys")
+		return zero, fmt.Errorf("AUTH_ENCRYPTION_KEY is not configured; cannot decrypt LLM API keys")
 	}
 	apiKey, err := e.Box.Decrypt(model.APIKeyEncrypted)
 	if err != nil {
-		return Result{}, fmt.Errorf("model %q: %w", model.Label, err)
+		return zero, fmt.Errorf("model %q: %w", model.Label, err)
 	}
 	client, err := e.newLLMClient(model.BaseURL, apiKey,
 		time.Duration(model.TimeoutSeconds)*time.Second)
 	if err != nil {
-		return Result{}, err
+		return zero, err
 	}
 	params := llm.Params{
 		Temperature:     model.Temperature,
@@ -335,20 +431,20 @@ func (e *Engine) tryModel(ctx context.Context, model ModelConfig, messages []llm
 	}
 	raw, err := client.Complete(ctx, model.Model, messages, params)
 	if err != nil {
-		return Result{}, err
+		return zero, err
 	}
-	result, err := ParseResult(raw, diff)
+	result, err := parse(raw)
 	if err != nil {
 		repair := append(append([]llm.Message{}, messages...),
 			llm.Message{Role: "assistant", Content: raw},
-			llm.Message{Role: "user", Content: "That was not valid JSON in the required shape. Respond again with ONLY the JSON object: {\"summary\": \"...\", \"findings\": [{\"path\": \"...\", \"line\": 1, \"severity\": \"warning\", \"title\": \"...\", \"body\": \"...\"}]}"})
+			llm.Message{Role: "user", Content: repairInstruction})
 		raw, err = client.Complete(ctx, model.Model, repair, params)
 		if err != nil {
-			return Result{}, err
+			return zero, err
 		}
-		result, err = ParseResult(raw, diff)
+		result, err = parse(raw)
 		if err != nil {
-			return Result{}, fmt.Errorf("model returned unusable output: %w", err)
+			return zero, fmt.Errorf("model returned unusable output: %w", err)
 		}
 	}
 	return result, nil

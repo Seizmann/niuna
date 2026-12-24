@@ -315,6 +315,113 @@ func (c *Client) UpdateIssueComment(ctx context.Context, installationID int64, r
 		map[string]any{"body": body}, nil)
 }
 
+// Comment is a PR timeline or review comment fetched for command
+// handling. Body is untrusted input, held in memory only, never stored
+// or logged. Path/Line/DiffHunk are set for review comments only.
+type Comment struct {
+	ID        int64
+	Body      string
+	Author    string
+	AuthorBot bool
+	Path      string
+	Line      int
+	DiffHunk  string
+}
+
+type commentJSON struct {
+	ID       int64  `json:"id"`
+	Body     string `json:"body"`
+	Path     string `json:"path"`
+	Line     int    `json:"line"`
+	DiffHunk string `json:"diff_hunk"`
+	User     struct {
+		Login string `json:"login"`
+		Type  string `json:"type"`
+	} `json:"user"`
+}
+
+func (raw commentJSON) toComment() Comment {
+	return Comment{
+		ID: raw.ID, Body: raw.Body,
+		Author: raw.User.Login, AuthorBot: raw.User.Type == "Bot",
+		Path: raw.Path, Line: raw.Line, DiffHunk: raw.DiffHunk,
+	}
+}
+
+// GetIssueComment fetches one PR timeline comment by ID. Command jobs
+// store only the comment ID; the body (and any explain question) is
+// re-fetched here after enqueue and never persisted.
+func (c *Client) GetIssueComment(ctx context.Context, installationID int64, repoFullName string, commentID int64) (Comment, error) {
+	var raw commentJSON
+	path := fmt.Sprintf("%s/issues/comments/%d", repoPath(repoFullName), commentID)
+	if err := c.do(ctx, installationID, "get issue comment", http.MethodGet, path, nil, &raw); err != nil {
+		return Comment{}, err
+	}
+	return raw.toComment(), nil
+}
+
+// GetReviewComment fetches one PR review (inline) comment by ID,
+// including its file/line context for explain commands.
+func (c *Client) GetReviewComment(ctx context.Context, installationID int64, repoFullName string, commentID int64) (Comment, error) {
+	var raw commentJSON
+	path := fmt.Sprintf("%s/pulls/comments/%d", repoPath(repoFullName), commentID)
+	if err := c.do(ctx, installationID, "get review comment", http.MethodGet, path, nil, &raw); err != nil {
+		return Comment{}, err
+	}
+	return raw.toComment(), nil
+}
+
+// maxIssueComments caps marker-comment search pagination.
+const maxIssueComments = 1000
+
+// ListIssueComments returns PR timeline comments (oldest first),
+// following pagination up to maxIssueComments. Used to find Niuna's
+// own marker comments so repeat commands edit in place without storing
+// comment IDs or bodies in the database.
+func (c *Client) ListIssueComments(ctx context.Context, installationID int64, repoFullName string, number int) ([]Comment, error) {
+	var all []Comment
+	for page := 1; ; page++ {
+		var raw []commentJSON
+		path := fmt.Sprintf("%s/issues/%d/comments?per_page=100&page=%d",
+			repoPath(repoFullName), number, page)
+		if err := c.do(ctx, installationID, "list issue comments", http.MethodGet, path, nil, &raw); err != nil {
+			return nil, err
+		}
+		for _, item := range raw {
+			all = append(all, item.toComment())
+		}
+		if len(raw) < 100 || len(all) >= maxIssueComments {
+			return all, nil
+		}
+	}
+}
+
+// RepositoryPermission returns a user's effective repository permission:
+// "admin", "write", "read", or "none" (maintain maps to write, triage
+// to read). A 404 means the user is not a collaborator (or the repo is
+// not visible); it fails closed as "none" rather than erroring, so
+// command authorization can silently ignore unauthorized users. The
+// endpoint works with installation tokens under Metadata read.
+func (c *Client) RepositoryPermission(ctx context.Context, installationID int64, repoFullName, username string) (string, error) {
+	var raw struct {
+		Permission string `json:"permission"`
+	}
+	path := fmt.Sprintf("%s/collaborators/%s/permission",
+		repoPath(repoFullName), url.PathEscape(username))
+	if err := c.do(ctx, installationID, "get repository permission", http.MethodGet, path, nil, &raw); err != nil {
+		if IsNotFound(err) {
+			return "none", nil
+		}
+		return "", err
+	}
+	switch raw.Permission {
+	case "admin", "write", "read", "none":
+		return raw.Permission, nil
+	default:
+		return "none", nil
+	}
+}
+
 // CreateReview submits one review with inline comments. The event is
 // always COMMENT: the bot never approves and never requests changes
 // (REQUIREMENT.md section 1, DECISION). A 422 means at least one inline

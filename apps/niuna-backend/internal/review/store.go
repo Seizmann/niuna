@@ -2,8 +2,11 @@ package review
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -47,15 +50,58 @@ type ModelConfig struct {
 	TimeoutSeconds  int
 }
 
+// Usage claim states stored in usage_events.status. A pending row
+// claims one webhook delivery ID before command side effects and is
+// not counted; finalizing it to completed makes it the single counted
+// usage event for that delivery.
+const (
+	UsagePending   = "pending"
+	UsageCompleted = "completed"
+)
+
+// UsageClaimLease is how long one worker exclusively owns a pending
+// command claim. The owner renews it while executing (heartbeat), so
+// a live owner is never taken over; a crashed owner's claim becomes
+// takeable once the lease expires.
+const UsageClaimLease = 90 * time.Second
+
+// UsageClaim is the result of claiming a command delivery. Token is
+// the exclusive owner token for a pending claim and must be presented
+// to renew, release, or finalize it; it is empty when the delivery
+// already completed.
+type UsageClaim struct {
+	Status string
+	Token  string
+}
+
+// ErrUsageClaimHeld means another worker owns a live pending claim
+// for this delivery. It is retryable: the job backs off without any
+// model or GitHub side effects, and a later attempt either finds the
+// delivery completed or takes over after the lease expires.
+var ErrUsageClaimHeld = errors.New("command delivery claim held by another worker")
+
+// ErrUsageClaimLost means the caller's owner token no longer owns the
+// pending claim (lease expired and another worker took over, or the
+// claim was released). The stale owner must not finalize or release.
+var ErrUsageClaimLost = errors.New("command delivery claim no longer owned")
+
 // Store persists review metadata and loads LLM model configuration.
 // Implemented by DBStore; faked in handler tests.
 type Store interface {
 	LoadContext(ctx context.Context, githubInstallationID, githubRepoID int64, prNumber int) (Context, error)
 	LoadModels(ctx context.Context, tier string) ([]ModelConfig, error)
 	MarkRunning(ctx context.Context, c Context, prNumber int, headSHA string) error
-	MarkCompleted(ctx context.Context, c Context, prNumber int, headSHA string, summaryCommentID int64, usageKind, deliveryID, modelName string) error
+	// MarkCompleted finalizes usage; claimToken must own a pending
+	// command claim (empty for automatic reviews, which insert the
+	// completed row directly and never touch a pending claim).
+	MarkCompleted(ctx context.Context, c Context, prNumber int, headSHA string, summaryCommentID int64, usageKind, deliveryID, modelName, claimToken string) error
 	MarkSkipped(ctx context.Context, c Context, prNumber int, headSHA string) error
 	MarkFailed(ctx context.Context, c Context, prNumber int, headSHA string) error
+	UsageStatus(ctx context.Context, deliveryID string) (string, error)
+	ClaimUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID string) (UsageClaim, error)
+	RenewUsageClaim(ctx context.Context, deliveryID, claimToken string) error
+	ReleaseUsageClaim(ctx context.Context, deliveryID, claimToken string) error
+	FinalizeUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID, modelName, claimToken string) error
 }
 
 // ErrUnknownContext means the installation/repository rows do not exist
@@ -176,11 +222,13 @@ func (s *DBStore) MarkRunning(ctx context.Context, c Context, prNumber int, head
 	return s.upsertReview(ctx, c, prNumber, headSHA, "running", nil, false)
 }
 
-// MarkCompleted records a finished review and one usage event. The
-// usage insert is idempotent on the webhook delivery ID, so a retried
-// job never double-counts (limit enforcement itself is step 7; counting
-// starts here so history is complete).
-func (s *DBStore) MarkCompleted(ctx context.Context, c Context, prNumber int, headSHA string, summaryCommentID int64, usageKind, deliveryID, modelName string) error {
+// MarkCompleted records a finished review and finalizes its usage
+// event in one transaction. For command reviews this turns the pending
+// delivery claim into the single completed usage row; for automatic
+// reviews it inserts the completed row directly. Either way the webhook
+// delivery ID makes a retried job never double-count (limit enforcement
+// itself is step 7; counting starts here so history is complete).
+func (s *DBStore) MarkCompleted(ctx context.Context, c Context, prNumber int, headSHA string, summaryCommentID int64, usageKind, deliveryID, modelName, claimToken string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin mark completed: %w", err)
@@ -212,15 +260,35 @@ func (s *DBStore) MarkCompleted(ctx context.Context, c Context, prNumber int, he
 	if deliveryID != "" {
 		deliveryArg = &deliveryID
 	}
-	if _, err := tx.Exec(ctx, `
+	// A pending command claim may only be finalized by its owner
+	// token; an already-completed row stays a no-op, and automatic
+	// reviews (empty token) never finalize someone else's claim.
+	var tokenArg *string
+	if claimToken != "" {
+		tokenArg = &claimToken
+	}
+	tag, err := tx.Exec(ctx, `
 		insert into public.usage_events
 			(installation_id, repository_id, kind, pr_number, github_delivery_id,
-			 model_name)
-		values ($1, $2, $3, $4, $5, $6)
-		on conflict (github_delivery_id) do nothing`,
+			 model_name, status, completed_at)
+		values ($1, $2, $3, $4, $5, $6, 'completed', now())
+		on conflict (github_delivery_id) do update set
+			status = 'completed',
+			completed_at = coalesce(public.usage_events.completed_at, now()),
+			model_name = coalesce(excluded.model_name,
+				public.usage_events.model_name),
+			claim_token = null,
+			claim_expires_at = null
+		where public.usage_events.status = 'completed'
+		   or ($7::text is not null
+		       and public.usage_events.claim_token = $7)`,
 		c.InstallationID, c.RepositoryID, usageKind, prNumber, deliveryArg,
-		nullableString(modelName)); err != nil {
+		nullableString(modelName), tokenArg)
+	if err != nil {
 		return fmt.Errorf("record usage event: %w", err)
+	}
+	if deliveryID != "" && tag.RowsAffected() == 0 {
+		return ErrUsageClaimLost
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit mark completed: %w", err)
@@ -244,6 +312,146 @@ func (s *DBStore) MarkFailed(ctx context.Context, c Context, prNumber int, headS
 		return nil
 	}
 	return s.upsertReview(ctx, c, prNumber, headSHA, "failed", nil, false)
+}
+
+// UsageStatus returns the claim state for one webhook delivery ID:
+// UsagePending, UsageCompleted, or "" when no row exists yet.
+func (s *DBStore) UsageStatus(ctx context.Context, deliveryID string) (string, error) {
+	if deliveryID == "" {
+		return "", nil
+	}
+	var status string
+	err := s.pool.QueryRow(ctx, `
+		select status from public.usage_events
+		where github_delivery_id = $1`, deliveryID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load usage status: %w", err)
+	}
+	return status, nil
+}
+
+// ClaimUsage exclusively claims a command delivery ID with a pending
+// usage row before model/GitHub side effects. Exactly one worker wins:
+// the insert, or the takeover update of an expired lease, is atomic,
+// so concurrent claimants cannot both proceed. A live pending claim
+// returns ErrUsageClaimHeld (retryable, no side effects); a completed
+// delivery returns UsageCompleted and must be skipped entirely.
+func (s *DBStore) ClaimUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID string) (UsageClaim, error) {
+	token, err := newClaimToken()
+	if err != nil {
+		return UsageClaim{}, err
+	}
+	var status, owner string
+	err = s.pool.QueryRow(ctx, `
+		insert into public.usage_events
+			(installation_id, repository_id, kind, pr_number, github_delivery_id,
+			 status, completed_at, claim_token, claim_expires_at)
+		values ($1, $2, $3, $4, $5, 'pending', null, $6,
+		        now() + make_interval(secs => $7))
+		on conflict (github_delivery_id) do update set
+			claim_token = excluded.claim_token,
+			claim_expires_at = excluded.claim_expires_at
+		where public.usage_events.status = 'pending'
+		  and public.usage_events.claim_expires_at <= now()
+		returning status, claim_token`,
+		c.InstallationID, c.RepositoryID, usageKind, prNumber, deliveryID,
+		token, UsageClaimLease.Seconds()).Scan(&status, &owner)
+	if err == nil {
+		if owner != token {
+			return UsageClaim{}, ErrUsageClaimHeld
+		}
+		return UsageClaim{Status: status, Token: token}, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return UsageClaim{}, fmt.Errorf("claim command usage: %w", err)
+	}
+	// Conflict with a live pending claim or a completed delivery.
+	status, err = s.UsageStatus(ctx, deliveryID)
+	if err != nil {
+		return UsageClaim{}, err
+	}
+	if status == UsageCompleted {
+		return UsageClaim{Status: UsageCompleted}, nil
+	}
+	return UsageClaim{}, ErrUsageClaimHeld
+}
+
+func newClaimToken() (string, error) {
+	var b [32]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate claim token: %w", err)
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// RenewUsageClaim extends the owner's lease while it executes. It
+// returns ErrUsageClaimLost when the token no longer owns a pending
+// claim, so the stale owner can stop before further side effects.
+func (s *DBStore) RenewUsageClaim(ctx context.Context, deliveryID, claimToken string) error {
+	tag, err := s.pool.Exec(ctx, `
+		update public.usage_events
+		set claim_expires_at = now() + make_interval(secs => $3)
+		where github_delivery_id = $1 and status = 'pending'
+		  and claim_token = $2`,
+		deliveryID, claimToken, UsageClaimLease.Seconds())
+	if err != nil {
+		return fmt.Errorf("renew command usage claim: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrUsageClaimLost
+	}
+	return nil
+}
+
+// ReleaseUsageClaim removes a pending claim when its owner permanently
+// did not run the command (for example the PR closed or commenting is
+// forbidden), so failed/skipped commands never count. Only the owner
+// token can release; a stale owner or a completed row is untouched.
+func (s *DBStore) ReleaseUsageClaim(ctx context.Context, deliveryID, claimToken string) error {
+	if deliveryID == "" || claimToken == "" {
+		return nil
+	}
+	if _, err := s.pool.Exec(ctx, `
+		delete from public.usage_events
+		where github_delivery_id = $1 and status = 'pending'
+		  and claim_token = $2`,
+		deliveryID, claimToken); err != nil {
+		return fmt.Errorf("release command usage claim: %w", err)
+	}
+	return nil
+}
+
+// FinalizeUsage turns the owner's pending command claim into the
+// single completed (counted) usage row after public output has been
+// posted. Only the owner token can finalize a pending claim; an
+// already-completed delivery is a no-op keeping the original
+// completion time and model metadata. A stale owner gets
+// ErrUsageClaimLost and changes nothing. The model name is internal
+// metadata only, never public output.
+func (s *DBStore) FinalizeUsage(ctx context.Context, _ Context, _ int, _, deliveryID, modelName, claimToken string) error {
+	var status string
+	err := s.pool.QueryRow(ctx, `
+		update public.usage_events
+		set status = 'completed',
+		    completed_at = coalesce(completed_at, now()),
+		    model_name = coalesce($3, model_name),
+		    claim_token = null,
+		    claim_expires_at = null
+		where github_delivery_id = $1
+		  and (status = 'completed'
+		       or (status = 'pending' and claim_token = $2))
+		returning status`,
+		deliveryID, claimToken, nullableString(modelName)).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrUsageClaimLost
+	}
+	if err != nil {
+		return fmt.Errorf("finalize command usage event: %w", err)
+	}
+	return nil
 }
 
 func nullableString(s string) *string {

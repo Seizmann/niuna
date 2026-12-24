@@ -204,3 +204,45 @@ func TestListInstallationRepositoriesPagination(t *testing.T) {
 			result.Selection, result.TotalCount, len(result.Repositories))
 	}
 }
+
+func TestCommandCommentAndPermissionEndpoints(t *testing.T) {
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/repos/acme/widgets/issues/comments/9001": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"id":9001,"body":"@rexio-niuna summary","user":{"login":"sijan","type":"User"}}`))
+		},
+		"/repos/acme/widgets/pulls/comments/9002": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"id":9002,"body":"@rexio-niuna explain why?","path":"src/main.go","line":2,"diff_hunk":"@@ -1 +1 @@\n+x","user":{"login":"tanisha","type":"User"}}`))
+		},
+		"/repos/acme/widgets/issues/7/comments": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`[{"id":1,"body":"hi","user":{"login":"sijan","type":"User"}},{"id":2,"body":"<!-- rexio-niuna:command:summary -->","user":{"login":"rexio-niuna[bot]","type":"Bot"}}]`))
+		},
+		"/repos/acme/widgets/collaborators/tanisha/permission": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"permission":"write","role_name":"maintain"}`))
+		},
+		"/repos/acme/widgets/collaborators/mallory/permission": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+		},
+	})
+	ctx := context.Background()
+	comment, err := client.GetIssueComment(ctx, 99, "acme/widgets", 9001)
+	if err != nil || comment.Author != "sijan" || comment.AuthorBot {
+		t.Fatalf("issue comment=%+v err=%v", comment, err)
+	}
+	reviewComment, err := client.GetReviewComment(ctx, 99, "acme/widgets", 9002)
+	if err != nil || reviewComment.Path != "src/main.go" || reviewComment.Line != 2 {
+		t.Fatalf("review comment=%+v err=%v", reviewComment, err)
+	}
+	comments, err := client.ListIssueComments(ctx, 99, "acme/widgets", 7)
+	if err != nil || len(comments) != 2 || !comments[1].AuthorBot {
+		t.Fatalf("comments=%+v err=%v", comments, err)
+	}
+	permission, err := client.RepositoryPermission(ctx, 99, "acme/widgets", "tanisha")
+	if err != nil || permission != "write" {
+		t.Fatalf("permission=%q err=%v", permission, err)
+	}
+	permission, err = client.RepositoryPermission(ctx, 99, "acme/widgets", "mallory")
+	if err != nil || permission != "none" {
+		t.Fatalf("non-collaborator permission=%q err=%v, want none/nil", permission, err)
+	}
+}

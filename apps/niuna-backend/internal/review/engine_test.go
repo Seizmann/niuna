@@ -35,6 +35,14 @@ type fakeGitHub struct {
 	checkTitle    string
 	checkSummary  string
 	nextCommentID int64
+	// command fakes
+	triggerComment githubapp.Comment
+	commentErr     error
+	permission     string
+	permissionErr  error
+	permissionFor  []string
+	existing       []githubapp.Comment
+	createdBodies  []string
 }
 
 func (f *fakeGitHub) GetPullRequest(context.Context, int64, string, int) (githubapp.PullRequest, error) {
@@ -52,15 +60,42 @@ func (f *fakeGitHub) GetFileContent(_ context.Context, _ int64, _, path, _ strin
 }
 func (f *fakeGitHub) CreateIssueComment(_ context.Context, _ int64, _ string, _ int, body string) (int64, error) {
 	f.summaryBodies = append(f.summaryBodies, body)
+	f.createdBodies = append(f.createdBodies, body)
 	if f.nextCommentID == 0 {
 		f.nextCommentID = 4242
 	}
-	return f.nextCommentID, nil
+	id := f.nextCommentID
+	f.nextCommentID++
+	f.existing = append(f.existing, githubapp.Comment{
+		ID: id, Body: body, Author: "rexio-niuna[bot]", AuthorBot: true,
+	})
+	return id, nil
 }
 func (f *fakeGitHub) UpdateIssueComment(_ context.Context, _ int64, _ string, commentID int64, body string) error {
 	f.updatedIDs = append(f.updatedIDs, commentID)
 	f.summaryBodies = append(f.summaryBodies, body)
+	for i := range f.existing {
+		if f.existing[i].ID == commentID {
+			f.existing[i].Body = body
+		}
+	}
 	return nil
+}
+func (f *fakeGitHub) GetIssueComment(context.Context, int64, string, int64) (githubapp.Comment, error) {
+	return f.triggerComment, f.commentErr
+}
+func (f *fakeGitHub) GetReviewComment(context.Context, int64, string, int64) (githubapp.Comment, error) {
+	return f.triggerComment, f.commentErr
+}
+func (f *fakeGitHub) ListIssueComments(context.Context, int64, string, int) ([]githubapp.Comment, error) {
+	return f.existing, nil
+}
+func (f *fakeGitHub) RepositoryPermission(_ context.Context, _ int64, _, username string) (string, error) {
+	f.permissionFor = append(f.permissionFor, username)
+	if f.permission == "" {
+		return "none", f.permissionErr
+	}
+	return f.permission, f.permissionErr
 }
 func (f *fakeGitHub) CreateReview(_ context.Context, _ int64, _ string, _ int, _ string, comments []githubapp.InlineComment) error {
 	f.inlineCount += len(comments)
@@ -85,9 +120,19 @@ type fakeStore struct {
 	models    map[string][]ModelConfig
 	completed []string // model names
 	usageKind string
+	usage     []string // finalized only: "kind:delivery:model"
 	skipped   bool
 	failed    bool
 	loadCalls int
+	// usage claim state by delivery ID, mirroring usage_events.status.
+	usageStatus map[string]string
+	usageModel  map[string]string
+	claimToken  map[string]string
+	claimExpiry map[string]time.Time
+	claimSeq    int
+	// one-shot failure injection for partial-failure retry tests.
+	finalizeErrOnce      error
+	markCompletedErrOnce error
 }
 
 func (f *fakeStore) LoadContext(context.Context, int64, int64, int) (Context, error) {
@@ -98,9 +143,113 @@ func (f *fakeStore) LoadModels(_ context.Context, tier string) ([]ModelConfig, e
 	return f.models[tier], nil
 }
 func (f *fakeStore) MarkRunning(context.Context, Context, int, string) error { return nil }
-func (f *fakeStore) MarkCompleted(_ context.Context, _ Context, _ int, _ string, _ int64, usageKind, _, modelName string) error {
-	f.completed = append(f.completed, modelName)
+func (f *fakeStore) ensureUsageMaps() {
+	if f.usageStatus == nil {
+		f.usageStatus = map[string]string{}
+	}
+	if f.usageModel == nil {
+		f.usageModel = map[string]string{}
+	}
+	if f.claimToken == nil {
+		f.claimToken = map[string]string{}
+	}
+	if f.claimExpiry == nil {
+		f.claimExpiry = map[string]time.Time{}
+	}
+}
+
+func (f *fakeStore) finalizeUsage(usageKind, deliveryID, modelName string) {
+	f.ensureUsageMaps()
+	if f.usageStatus[deliveryID] == UsageCompleted {
+		return
+	}
+	if modelName == "" {
+		modelName = f.usageModel[deliveryID]
+	}
+	f.usageStatus[deliveryID] = UsageCompleted
+	f.usageModel[deliveryID] = modelName
+	delete(f.claimToken, deliveryID)
+	delete(f.claimExpiry, deliveryID)
+	f.usage = append(f.usage, usageKind+":"+deliveryID+":"+modelName)
 	f.usageKind = usageKind
+}
+
+func (f *fakeStore) MarkCompleted(_ context.Context, _ Context, _ int, _ string, _ int64, usageKind, deliveryID, modelName, claimToken string) error {
+	if f.markCompletedErrOnce != nil {
+		err := f.markCompletedErrOnce
+		f.markCompletedErrOnce = nil
+		return err
+	}
+	f.ensureUsageMaps()
+	if f.usageStatus[deliveryID] == UsagePending &&
+		f.claimToken[deliveryID] != claimToken {
+		return ErrUsageClaimLost
+	}
+	already := f.usageStatus[deliveryID] == UsageCompleted
+	f.finalizeUsage(usageKind, deliveryID, modelName)
+	if !already {
+		if modelName == "" {
+			modelName = f.usageModel[deliveryID]
+		}
+		f.completed = append(f.completed, modelName)
+	}
+	return nil
+}
+func (f *fakeStore) UsageStatus(_ context.Context, deliveryID string) (string, error) {
+	f.ensureUsageMaps()
+	return f.usageStatus[deliveryID], nil
+}
+func (f *fakeStore) ClaimUsage(_ context.Context, _ Context, _ int, _ string, deliveryID string) (UsageClaim, error) {
+	f.ensureUsageMaps()
+	if f.usageStatus[deliveryID] == UsageCompleted {
+		return UsageClaim{Status: UsageCompleted}, nil
+	}
+	if f.usageStatus[deliveryID] == UsagePending &&
+		f.claimExpiry[deliveryID].After(time.Now()) {
+		return UsageClaim{}, ErrUsageClaimHeld
+	}
+	f.claimSeq++
+	token := fmt.Sprintf("claim-%d", f.claimSeq)
+	f.usageStatus[deliveryID] = UsagePending
+	f.claimToken[deliveryID] = token
+	f.claimExpiry[deliveryID] = time.Now().Add(UsageClaimLease)
+	return UsageClaim{Status: UsagePending, Token: token}, nil
+}
+func (f *fakeStore) RenewUsageClaim(_ context.Context, deliveryID, claimToken string) error {
+	f.ensureUsageMaps()
+	if f.usageStatus[deliveryID] != UsagePending ||
+		f.claimToken[deliveryID] != claimToken {
+		return ErrUsageClaimLost
+	}
+	f.claimExpiry[deliveryID] = time.Now().Add(UsageClaimLease)
+	return nil
+}
+func (f *fakeStore) ReleaseUsageClaim(_ context.Context, deliveryID, claimToken string) error {
+	f.ensureUsageMaps()
+	if f.usageStatus[deliveryID] == UsagePending &&
+		f.claimToken[deliveryID] == claimToken {
+		delete(f.usageStatus, deliveryID)
+		delete(f.usageModel, deliveryID)
+		delete(f.claimToken, deliveryID)
+		delete(f.claimExpiry, deliveryID)
+	}
+	return nil
+}
+func (f *fakeStore) FinalizeUsage(_ context.Context, _ Context, _ int, usageKind, deliveryID, modelName, claimToken string) error {
+	if f.finalizeErrOnce != nil {
+		err := f.finalizeErrOnce
+		f.finalizeErrOnce = nil
+		return err
+	}
+	f.ensureUsageMaps()
+	if f.usageStatus[deliveryID] == UsageCompleted {
+		return nil
+	}
+	if f.usageStatus[deliveryID] != UsagePending ||
+		f.claimToken[deliveryID] != claimToken {
+		return ErrUsageClaimLost
+	}
+	f.finalizeUsage(usageKind, deliveryID, modelName)
 	return nil
 }
 func (f *fakeStore) MarkSkipped(context.Context, Context, int, string) error {
@@ -117,11 +266,13 @@ type fakeLLM struct {
 	err       error
 	calls     int
 	models    []string
+	messages  []llm.Message
 }
 
-func (f *fakeLLM) Complete(_ context.Context, model string, _ []llm.Message, _ llm.Params) (string, error) {
+func (f *fakeLLM) Complete(_ context.Context, model string, messages []llm.Message, _ llm.Params) (string, error) {
 	f.calls++
 	f.models = append(f.models, model)
+	f.messages = messages
 	if f.err != nil {
 		return "", f.err
 	}
