@@ -76,16 +76,19 @@ func (s *DBStore) ApplyInstallation(ctx context.Context, ev installationEvent) e
 			return nil
 		}
 		if len(ev.Repositories) > 0 {
-			return upsertRepositories(ctx, tx, inst, ev.Repositories)
+			if err := upsertRepositories(ctx, tx, inst, ev.Repositories); err != nil {
+				return err
+			}
 		}
-		return nil
+		return promoteRepositories(ctx, tx, inst, ev.Repositories)
 	})
 }
 
 // ApplyRepositories applies an `installation_repositories` event: added
 // repositories are upserted (free-plan active limit respected), removed
-// repositories are marked removed and inactive. Settings of existing
-// repositories are preserved.
+// repositories are marked removed and inactive, and any capacity freed
+// by removals promotes remaining selected repositories. Settings of
+// existing repositories are preserved.
 func (s *DBStore) ApplyRepositories(ctx context.Context, ev repositoriesEvent) error {
 	status := "active"
 	if ev.Installation.SuspendedAt != nil {
@@ -115,7 +118,11 @@ func (s *DBStore) ApplyRepositories(ctx context.Context, ev repositoriesEvent) e
 				return fmt.Errorf("mark repository removed: %w", err)
 			}
 		}
-		return nil
+		// Selection changes can free capacity (for example, switching
+		// from all repositories to one selected repository). Repositories
+		// named as added in this event get first claim on freed slots;
+		// other remaining repositories follow in stable order.
+		return promoteRepositories(ctx, tx, inst, ev.Added)
 	})
 }
 
@@ -295,37 +302,40 @@ func normalizeAccountType(t string) (string, error) {
 }
 
 // upsertRepositories inserts/updates repositories for an installation.
-// New (or re-added) repositories become active while capacity allows:
-// unlimited on paid, first 2 on free (REQUIREMENT.md section 2 DEFAULT:
-// the first repositories to receive work are the active ones; the
-// dashboard can change selection later). Existing active flags and
-// dashboard settings are preserved; full_name/private follow renames.
+// Repositories named by the current event become active while capacity
+// allows: unlimited on paid, at most 2 on free (REQUIREMENT.md section
+// 2 DEFAULT: the first repositories to receive work are the active
+// ones; the dashboard can change selection later). This includes an
+// existing inactive repository that is selected again or receives PR
+// or comment work after capacity has freed up. Dashboard settings are
+// preserved, disabled repositories do not consume an active slot, and
+// full_name/private follow renames. Callers hold the installation row
+// lock (upsertInstallation), so concurrent activations cannot race
+// past the free-plan trigger.
 func upsertRepositories(ctx context.Context, tx pgx.Tx, inst installationRow, repos []RepositoryRef) error {
-	var activeCount int
-	if err := tx.QueryRow(ctx, `
-		select count(*) from public.repositories
-		where installation_id = $1 and is_active and removed_at is null`,
-		inst.id).Scan(&activeCount); err != nil {
-		return fmt.Errorf("count active repositories: %w", err)
+	activeCount, err := countActiveRepositories(ctx, tx, inst.id)
+	if err != nil {
+		return err
 	}
 	for _, repo := range repos {
 		if repo.ID <= 0 || repo.FullName == "" {
 			continue
 		}
 		var existingActive bool
+		var existingEnabled bool
 		var existingRemoved bool
 		err := tx.QueryRow(ctx, `
-			select is_active, removed_at is not null
+			select is_active, is_enabled, removed_at is not null
 			from public.repositories
 			where installation_id = $1 and github_repo_id = $2`,
-			inst.id, repo.ID).Scan(&existingActive, &existingRemoved)
+			inst.id, repo.ID).Scan(&existingActive, &existingEnabled, &existingRemoved)
 		switch {
 		case err == nil:
 			active := existingActive && !existingRemoved
-			if existingRemoved {
-				// Re-added after removal: capacity decides again.
-				active = inst.status == "active" &&
-					(inst.plan == "paid" || activeCount < 2)
+			if !active && existingEnabled && canActivate(inst, activeCount) {
+				// Selected again, re-added after removal, or receiving
+				// work while a slot is available.
+				active = true
 			}
 			if _, err := tx.Exec(ctx, `
 				update public.repositories
@@ -339,8 +349,7 @@ func upsertRepositories(ctx context.Context, tx pgx.Tx, inst installationRow, re
 				activeCount++
 			}
 		case errors.Is(err, pgx.ErrNoRows):
-			active := inst.status == "active" &&
-				(inst.plan == "paid" || activeCount < 2)
+			active := canActivate(inst, activeCount)
 			if _, err := tx.Exec(ctx, `
 				insert into public.repositories
 					(installation_id, github_repo_id, full_name, is_private, is_active)
@@ -354,6 +363,92 @@ func upsertRepositories(ctx context.Context, tx pgx.Tx, inst installationRow, re
 		default:
 			return fmt.Errorf("load repository: %w", err)
 		}
+	}
+	return nil
+}
+
+const freeActiveRepositoryLimit = 2
+
+func canActivate(inst installationRow, activeCount int) bool {
+	return inst.status == "active" &&
+		(inst.plan == "paid" || activeCount < freeActiveRepositoryLimit)
+}
+
+func countActiveRepositories(ctx context.Context, tx pgx.Tx, installationID string) (int, error) {
+	var activeCount int
+	if err := tx.QueryRow(ctx, `
+		select count(*) from public.repositories
+		where installation_id = $1 and is_active and removed_at is null`,
+		installationID).Scan(&activeCount); err != nil {
+		return 0, fmt.Errorf("count active repositories: %w", err)
+	}
+	return activeCount, nil
+}
+
+// promoteRepositories fills any available active slots from remaining
+// selected repositories. Repositories named by the current event (for
+// example repositories_added in a selection change) are considered
+// first, in event order; the rest follow a stable created_at,
+// full_name, github_repo_id order. Removed and dashboard-disabled
+// repositories never consume a slot. The caller holds the installation
+// row lock, and the database trigger remains the final free-plan guard.
+func promoteRepositories(ctx context.Context, tx pgx.Tx, inst installationRow, preferred []RepositoryRef) error {
+	if inst.status != "active" {
+		return nil
+	}
+	activeCount, err := countActiveRepositories(ctx, tx, inst.id)
+	if err != nil {
+		return err
+	}
+	unlimited := inst.plan == "paid"
+	slots := freeActiveRepositoryLimit - activeCount
+	if !unlimited && slots <= 0 {
+		return nil
+	}
+
+	for _, repo := range preferred {
+		if repo.ID <= 0 || (!unlimited && slots <= 0) {
+			continue
+		}
+		tag, err := tx.Exec(ctx, `
+			update public.repositories
+			set is_active = true
+			where installation_id = $1 and github_repo_id = $2
+			  and not is_active and is_enabled and removed_at is null`,
+			inst.id, repo.ID)
+		if err != nil {
+			return fmt.Errorf("promote preferred repository: %w", err)
+		}
+		if tag.RowsAffected() > 0 && !unlimited {
+			slots--
+		}
+	}
+
+	if unlimited {
+		if _, err := tx.Exec(ctx, `
+			update public.repositories
+			set is_active = true
+			where installation_id = $1
+			  and not is_active and is_enabled and removed_at is null`,
+			inst.id); err != nil {
+			return fmt.Errorf("promote repositories: %w", err)
+		}
+		return nil
+	}
+	if slots <= 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `
+		update public.repositories
+		set is_active = true
+		where id in (
+			select id from public.repositories
+			where installation_id = $1
+			  and not is_active and is_enabled and removed_at is null
+			order by created_at, full_name, github_repo_id
+			limit $2
+		)`, inst.id, slots); err != nil {
+		return fmt.Errorf("promote repositories: %w", err)
 	}
 	return nil
 }

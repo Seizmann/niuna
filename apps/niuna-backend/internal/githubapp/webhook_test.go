@@ -1,6 +1,7 @@
 package githubapp
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -183,6 +184,29 @@ func TestWebhookPullRequestRouting(t *testing.T) {
 	}
 	if len(store.jobRequests) != 2 {
 		t.Fatalf("ignored events must not enqueue, got %d jobs", len(store.jobRequests))
+	}
+}
+
+func TestWebhookIgnoredReasonIsLogged(t *testing.T) {
+	var logs bytes.Buffer
+	store := &fakeStore{enqueueResult: enqueueResult{
+		Ignored: true, Reason: "repository_inactive",
+	}}
+	h := NewWebhookHandler(testSecret, "rexio-niuna", store,
+		slog.New(slog.NewTextHandler(&logs, nil)))
+
+	rec, body := deliver(t, h, "pull_request", "d-inactive",
+		prBody("opened", false, "User"), true)
+	if rec.Code != http.StatusAccepted || body["status"] != "ignored" ||
+		body["reason"] != "repository_inactive" {
+		t.Fatalf("inactive repository: %d %v", rec.Code, body)
+	}
+	if !strings.Contains(logs.String(), "reason=repository_inactive") {
+		t.Fatalf("ignore reason missing from log: %s", logs.String())
+	}
+	if strings.Contains(logs.String(), "Secret title") ||
+		strings.Contains(logs.String(), "Secret body") {
+		t.Fatalf("webhook log leaked payload content: %s", logs.String())
 	}
 }
 

@@ -137,7 +137,9 @@ func TestIntegrationWebhookInstallationLifecycle(t *testing.T) {
 		t.Fatalf("payload missing pr_number: %s", payload)
 	}
 
-	// Removing an active repo frees capacity; a newly added repo takes it.
+	// Removing an active repo frees capacity and immediately promotes
+	// the remaining selected repo (gamma). A repo added afterwards
+	// stays inactive because beta and gamma now fill the free slots.
 	removed := fmt.Sprintf(`{
 		"action":"removed",
 		"installation":{"id":%d,"account":{"id":%d,"login":"octo-org","type":"Organization"}},
@@ -153,16 +155,19 @@ func TestIntegrationWebhookInstallationLifecycle(t *testing.T) {
 		installationID, installationID+1, repoJSON(4, "delta"))
 	send("installation_repositories", fmt.Sprintf("integration-%d-added", unique), added)
 
-	var deltaActive, alphaRemoved bool
+	var gammaActive, deltaActive, alphaRemoved bool
 	if err := pool.QueryRow(ctx, `
 		select
 			(select is_active from public.repositories where github_repo_id = $1),
-			(select removed_at is not null from public.repositories where github_repo_id = $2)`,
-		repoBase+4, repoBase+1).Scan(&deltaActive, &alphaRemoved); err != nil {
+			(select is_active from public.repositories where github_repo_id = $2),
+			(select removed_at is not null from public.repositories where github_repo_id = $3)`,
+		repoBase+3, repoBase+4, repoBase+1).
+		Scan(&gammaActive, &deltaActive, &alphaRemoved); err != nil {
 		t.Fatalf("load repo states: %v", err)
 	}
-	if !deltaActive || !alphaRemoved {
-		t.Fatalf("delta active=%v alpha removed=%v, want both true", deltaActive, alphaRemoved)
+	if !gammaActive || deltaActive || !alphaRemoved {
+		t.Fatalf("gamma active=%v delta active=%v alpha removed=%v, want true/false/true",
+			gammaActive, deltaActive, alphaRemoved)
 	}
 
 	// Uninstall: status flips, repos deactivate, queued jobs die, rows stay
@@ -190,5 +195,185 @@ func TestIntegrationWebhookInstallationLifecycle(t *testing.T) {
 	}
 	if status != "uninstalled" || stillActive != 0 || queued != 0 {
 		t.Fatalf("after uninstall: status=%q active=%d queued=%d", status, stillActive, queued)
+	}
+}
+
+// TestIntegrationRepositoryActivationPromotion covers the live beta
+// failure: an all-repositories install activated the first two payload
+// repositories, the desired repository stayed inactive, and changing
+// the GitHub selection to only that repository never promoted it.
+func TestIntegrationRepositoryActivationPromotion(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping integration test")
+	}
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, url, 4)
+	if err != nil {
+		t.Fatalf("connect test database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	unique := time.Now().UnixNano()
+	installationID := unique % 1_000_000_000
+	repoBase := installationID * 10
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`delete from public.installations where github_installation_id = $1`,
+			installationID)
+	})
+
+	handler := NewWebhookHandler(testSecret, "rexio-niuna", NewDBStore(pool.Pool),
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	send := func(event, delivery, body string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/webhooks/github", strings.NewReader(body))
+		req.Header.Set("X-GitHub-Event", event)
+		req.Header.Set("X-GitHub-Delivery", delivery)
+		req.Header.Set("X-Hub-Signature-256", SignatureForTest(testSecret, []byte(body)))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		var decoded map[string]any
+		if err := json.NewDecoder(rec.Body).Decode(&decoded); err != nil {
+			t.Fatalf("%s decode: %v", event, err)
+		}
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("%s %s: status %d body %v", event, delivery, rec.Code, decoded)
+		}
+		return decoded
+	}
+	repoJSON := func(n int64, name string) string {
+		return fmt.Sprintf(
+			`{"id":%d,"name":%q,"full_name":"octo-org/%s","private":false}`,
+			repoBase+n, name, name)
+	}
+	assertRepo := func(n int64, wantActive, wantRemoved bool) {
+		t.Helper()
+		var active, removed bool
+		if err := pool.QueryRow(ctx, `
+			select is_active, removed_at is not null
+			from public.repositories where github_repo_id = $1`,
+			repoBase+n).Scan(&active, &removed); err != nil {
+			t.Fatalf("load repository %d: %v", n, err)
+		}
+		if active != wantActive || removed != wantRemoved {
+			t.Fatalf("repository %d active=%v removed=%v, want active=%v removed=%v",
+				n, active, removed, wantActive, wantRemoved)
+		}
+	}
+	jobCount := func() int {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(ctx, `
+			select count(*) from public.jobs j
+			join public.installations i on i.id = j.installation_id
+			where i.github_installation_id = $1`, installationID).
+			Scan(&count); err != nil {
+			t.Fatalf("count jobs: %v", err)
+		}
+		return count
+	}
+	openPR := func(n int64, name string, number int, delivery string) map[string]any {
+		t.Helper()
+		body := fmt.Sprintf(`{
+			"action":"opened",
+			"installation":{"id":%d},
+			"repository":%s,
+			"pull_request":{"number":%d,"draft":false,
+				"head":{"sha":"0123456789abcdef0123456789abcdef01234567"},
+				"user":{"id":7,"login":"octocat","type":"User"}},
+			"sender":{"id":7,"login":"octocat","type":"User"}}`,
+			installationID, repoJSON(n, name), number)
+		return send("pull_request", delivery, body)
+	}
+	repositoriesEvent := func(action, added, removed, delivery string) {
+		t.Helper()
+		body := fmt.Sprintf(`{
+			"action":%q,
+			"installation":{"id":%d,"account":{"id":%d,"login":"octo-org","type":"Organization"}},
+			"repositories_added":[%s],"repositories_removed":[%s],
+			"sender":{"id":7,"login":"octocat","type":"User"}}`,
+			action, installationID, installationID+1, added, removed)
+		send("installation_repositories", delivery, body)
+	}
+
+	created := fmt.Sprintf(`{
+		"action":"created",
+		"installation":{"id":%d,"account":{"id":%d,"login":"octo-org","type":"Organization"}},
+		"repositories":[%s,%s,%s],
+		"sender":{"id":7,"login":"octocat","type":"User"}}`,
+		installationID, installationID+1,
+		repoJSON(1, "alpha"), repoJSON(2, "beta"), repoJSON(3, "gamma"))
+	send("installation", fmt.Sprintf("promotion-%d-created", unique), created)
+	assertRepo(1, true, false)
+	assertRepo(2, true, false)
+	assertRepo(3, false, false)
+
+	// Capacity is full: work for the inactive repository stays ignored.
+	resp := openPR(3, "gamma", 21, fmt.Sprintf("promotion-%d-gamma-full", unique))
+	if resp["status"] != "ignored" || resp["reason"] != "repository_inactive" {
+		t.Fatalf("gamma PR with full capacity: %v", resp)
+	}
+	if got := jobCount(); got != 0 {
+		t.Fatalf("ignored PR created %d jobs, want 0", got)
+	}
+
+	// A selection change that adds delta and removes alpha gives delta
+	// first claim on the freed slot, ahead of older inactive gamma.
+	repositoriesEvent("added", repoJSON(4, "delta"), repoJSON(1, "alpha"),
+		fmt.Sprintf("promotion-%d-select-delta", unique))
+	assertRepo(1, false, true)
+	assertRepo(2, true, false)
+	assertRepo(3, false, false)
+	assertRepo(4, true, false)
+
+	// Removing the active repositories promotes the only remaining
+	// selected repository, as in the live only-niuna selection change.
+	repositoriesEvent("removed", "",
+		repoJSON(2, "beta")+","+repoJSON(4, "delta"),
+		fmt.Sprintf("promotion-%d-only-gamma", unique))
+	assertRepo(2, false, true)
+	assertRepo(3, true, false)
+	assertRepo(4, false, true)
+
+	// Legacy/manual inactive state with capacity available: receiving
+	// PR work promotes the repository and enqueues the review.
+	if _, err := pool.Exec(ctx, `
+		update public.repositories set is_active = false
+		where github_repo_id = $1`, repoBase+3); err != nil {
+		t.Fatalf("deactivate gamma: %v", err)
+	}
+	resp = openPR(3, "gamma", 22, fmt.Sprintf("promotion-%d-gamma-work", unique))
+	if resp["status"] != "accepted" {
+		t.Fatalf("gamma PR with available capacity: %v", resp)
+	}
+	assertRepo(3, true, false)
+	if got := jobCount(); got != 1 {
+		t.Fatalf("accepted PR jobs=%d, want 1", got)
+	}
+
+	// Paid upgrade: an inactive repository beyond the free limit
+	// promotes on its next PR instead of staying ignored forever.
+	repositoriesEvent("added",
+		repoJSON(5, "epsilon")+","+repoJSON(6, "zeta"), "",
+		fmt.Sprintf("promotion-%d-add-more", unique))
+	assertRepo(5, true, false)
+	assertRepo(6, false, false)
+	resp = openPR(6, "zeta", 23, fmt.Sprintf("promotion-%d-zeta-free", unique))
+	if resp["status"] != "ignored" || resp["reason"] != "repository_inactive" {
+		t.Fatalf("zeta PR on free plan: %v", resp)
+	}
+	if _, err := pool.Exec(ctx, `
+		update public.installations set plan = 'paid'
+		where github_installation_id = $1`, installationID); err != nil {
+		t.Fatalf("upgrade installation to paid: %v", err)
+	}
+	resp = openPR(6, "zeta", 24, fmt.Sprintf("promotion-%d-zeta-paid", unique))
+	if resp["status"] != "accepted" {
+		t.Fatalf("zeta PR on paid plan: %v", resp)
+	}
+	assertRepo(6, true, false)
+	if got := jobCount(); got != 2 {
+		t.Fatalf("paid PR jobs=%d, want 2", got)
 	}
 }
