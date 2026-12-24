@@ -199,8 +199,11 @@ stored only as AES-256-GCM ciphertext; the master key is
 `openssl rand -base64 32`). Keys are never logged or returned by any
 API.
 
-Until the admin panel exists, insert models with the bootstrap CLI
-(API key via stdin or `NIUNA_LLM_API_KEY`, never argv):
+Until the admin panel exists, insert models with the bootstrap CLI.
+The API key is never taken from argv: set `NIUNA_LLM_API_KEY`, or let
+the CLI read it from stdin — on an interactive terminal it prompts
+with input hidden and Enter submits the key; when stdin is piped, it
+reads a single line:
 
 ```bash
 # Inside the deployed container, or on the server with DATABASE_URL and
