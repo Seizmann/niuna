@@ -102,6 +102,10 @@ type Store interface {
 	RenewUsageClaim(ctx context.Context, deliveryID, claimToken string) error
 	ReleaseUsageClaim(ctx context.Context, deliveryID, claimToken string) error
 	FinalizeUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID, modelName, claimToken string) error
+	// RecordUsage inserts the completed (counted) usage row for a
+	// delivery whose output is already posted but whose claim was
+	// released, so recovery never needs a new limit admission.
+	RecordUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID string) error
 }
 
 // ErrUnknownContext means the installation/repository rows do not exist
@@ -226,8 +230,7 @@ func (s *DBStore) MarkRunning(ctx context.Context, c Context, prNumber int, head
 // event in one transaction. For command reviews this turns the pending
 // delivery claim into the single completed usage row; for automatic
 // reviews it inserts the completed row directly. Either way the webhook
-// delivery ID makes a retried job never double-count (limit enforcement
-// itself is step 7; counting starts here so history is complete).
+// delivery ID makes a retried job never double-count.
 func (s *DBStore) MarkCompleted(ctx context.Context, c Context, prNumber int, headSHA string, summaryCommentID int64, usageKind, deliveryID, modelName, claimToken string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -333,19 +336,81 @@ func (s *DBStore) UsageStatus(ctx context.Context, deliveryID string) (string, e
 	return status, nil
 }
 
-// ClaimUsage exclusively claims a command delivery ID with a pending
-// usage row before model/GitHub side effects. Exactly one worker wins:
-// the insert, or the takeover update of an expired lease, is atomic,
-// so concurrent claimants cannot both proceed. A live pending claim
-// returns ErrUsageClaimHeld (retryable, no side effects); a completed
-// delivery returns UsageCompleted and must be skipped entirely.
+// ClaimUsage exclusively claims one delivery ID with a pending usage
+// row before model/GitHub side effects, enforcing the plan review
+// limit for the current cycle. The installation row lock serializes
+// concurrent claims, so the count-and-claim is atomic: completed
+// usage in the current cycle plus live pending claims (reservations)
+// can never exceed the limit. Expired pending claims do not consume
+// quota. A delivery that already holds a pending claim (its own
+// retry after lease expiry) is always re-admitted — it was counted
+// as a reservation when first claimed — and a completed delivery
+// returns UsageCompleted. A live claim owned by another worker
+// returns ErrUsageClaimHeld; an exhausted limit returns
+// *LimitReachedError and claims nothing.
 func (s *DBStore) ClaimUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID string) (UsageClaim, error) {
 	token, err := newClaimToken()
 	if err != nil {
 		return UsageClaim{}, err
 	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return UsageClaim{}, fmt.Errorf("begin claim usage: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var plan string
+	var cycleAnchor time.Time
+	if err := tx.QueryRow(ctx, `
+		select plan, cycle_started_at
+		from public.installations
+		where id = $1 for update`, c.InstallationID).Scan(&plan, &cycleAnchor); err != nil {
+		return UsageClaim{}, fmt.Errorf("lock installation for claim: %w", err)
+	}
+	// cycle_started_at stores the install/billing anchor; the current
+	// cycle window is derived from it so month-end anchoring survives
+	// short months (Jan 31 -> Feb 28 -> Mar 31). The anchor itself is
+	// only rewritten on reinstall or by billing (step 7b).
+	cycleStart, cycleEnd := CycleWindow(cycleAnchor.UTC(), time.Now().UTC())
+	limit := ReviewLimit(plan)
+
+	var ownStatus string
+	var ownLive bool
+	err = tx.QueryRow(ctx, `
+		select status, coalesce(claim_expires_at > now(), false)
+		from public.usage_events
+		where github_delivery_id = $1`, deliveryID).Scan(&ownStatus, &ownLive)
+	switch {
+	case err == nil && ownStatus == UsageCompleted:
+		return UsageClaim{Status: UsageCompleted}, nil
+	case err == nil && ownStatus == UsagePending && ownLive:
+		return UsageClaim{}, ErrUsageClaimHeld
+	case err != nil && !errors.Is(err, pgx.ErrNoRows):
+		return UsageClaim{}, fmt.Errorf("load own usage claim: %w", err)
+	}
+	ownPending := err == nil && ownStatus == UsagePending
+
+	if !ownPending {
+		var used int
+		if err := tx.QueryRow(ctx, `
+			select count(*) from public.usage_events
+			where installation_id = $1
+			  and ((status = 'completed'
+			        and completed_at >= $2 and completed_at < $3)
+			       or (status = 'pending' and claim_expires_at > now()))`,
+			c.InstallationID, cycleStart, cycleEnd).Scan(&used); err != nil {
+			return UsageClaim{}, fmt.Errorf("count cycle usage: %w", err)
+		}
+		if used >= limit {
+			return UsageClaim{}, &LimitReachedError{
+				Plan: plan, Limit: limit,
+				CycleStart: cycleStart, CycleEnd: cycleEnd,
+			}
+		}
+	}
+
 	var status, owner string
-	err = s.pool.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		insert into public.usage_events
 			(installation_id, repository_id, kind, pr_number, github_delivery_id,
 			 status, completed_at, claim_token, claim_expires_at)
@@ -359,24 +424,43 @@ func (s *DBStore) ClaimUsage(ctx context.Context, c Context, prNumber int, usage
 		returning status, claim_token`,
 		c.InstallationID, c.RepositoryID, usageKind, prNumber, deliveryID,
 		token, UsageClaimLease.Seconds()).Scan(&status, &owner)
-	if err == nil {
-		if owner != token {
-			return UsageClaim{}, ErrUsageClaimHeld
-		}
-		return UsageClaim{Status: status, Token: token}, nil
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Lost a race outside the installation lock (same delivery
+		// claimed under a different installation row cannot happen;
+		// a live claim appeared between check and insert).
+		return UsageClaim{}, ErrUsageClaimHeld
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return UsageClaim{}, fmt.Errorf("claim command usage: %w", err)
-	}
-	// Conflict with a live pending claim or a completed delivery.
-	status, err = s.UsageStatus(ctx, deliveryID)
 	if err != nil {
-		return UsageClaim{}, err
+		return UsageClaim{}, fmt.Errorf("claim usage: %w", err)
 	}
-	if status == UsageCompleted {
-		return UsageClaim{Status: UsageCompleted}, nil
+	if owner != token {
+		return UsageClaim{}, ErrUsageClaimHeld
 	}
-	return UsageClaim{}, ErrUsageClaimHeld
+	if err := tx.Commit(ctx); err != nil {
+		return UsageClaim{}, fmt.Errorf("commit claim usage: %w", err)
+	}
+	return UsageClaim{Status: status, Token: token}, nil
+}
+
+// RecordUsage records the completed usage row for a delivery whose
+// public output is already posted but whose pending claim was
+// released (partial-failure recovery). The work already happened, so
+// no limit admission is needed; the delivery ID keeps it idempotent.
+func (s *DBStore) RecordUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID string) error {
+	if _, err := s.pool.Exec(ctx, `
+		insert into public.usage_events
+			(installation_id, repository_id, kind, pr_number, github_delivery_id,
+			 status, completed_at)
+		values ($1, $2, $3, $4, $5, 'completed', now())
+		on conflict (github_delivery_id) do update set
+			status = 'completed',
+			completed_at = coalesce(public.usage_events.completed_at, now()),
+			claim_token = null,
+			claim_expires_at = null`,
+		c.InstallationID, c.RepositoryID, usageKind, prNumber, deliveryID); err != nil {
+		return fmt.Errorf("record usage: %w", err)
+	}
+	return nil
 }
 
 func newClaimToken() (string, error) {

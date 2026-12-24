@@ -130,11 +130,32 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 	}
 	if rctx.InstallationStatus != "active" || rctx.RepoRemoved ||
 		!rctx.RepoActive || !rctx.RepoEnabled {
-		log.Info("review skipped: installation or repository inactive",
-			"installation_status", rctx.InstallationStatus)
 		if opts.command {
 			e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
 		}
+		if !opts.command && repoLimitEligible(rctx) {
+			// Beyond the free plan's active repositories: explain
+			// once per PR instead of silently ignoring. Draft/bot
+			// PRs were filtered at the webhook; re-check here in
+			// case state changed after enqueue.
+			repo := rctx.RepoFullName
+			if repo == "" {
+				repo = payload.RepositoryFullName
+			}
+			pr, err := e.GitHub.GetPullRequest(ctx, payload.GitHubInstallationID, repo, payload.PRNumber)
+			if err != nil {
+				if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
+					return nil
+				}
+				return err
+			}
+			if pr.State != "open" || pr.Draft || pr.AuthorBot {
+				return nil
+			}
+			return e.postRepoLimitComment(ctx, rctx, payload)
+		}
+		log.Info("review skipped: installation or repository inactive",
+			"installation_status", rctx.InstallationStatus)
 		return nil
 	}
 	repo := rctx.RepoFullName
@@ -168,11 +189,12 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		return nil
 	}
 
-	// Command partial-failure recovery: the summary for this delivery
-	// is already posted but MarkCompleted (review state + usage
+	// Partial-failure recovery: the summary for this delivery is
+	// already posted but MarkCompleted (review state + usage
 	// finalize) failed. Finalize only — never force a second review,
-	// duplicate inline comments, or count usage twice.
-	if opts.command {
+	// duplicate inline comments, count usage twice, or demand a new
+	// limit admission for work already done.
+	if payload.DeliveryID != "" {
 		existing, found, err := e.findDeliveryComment(ctx, installationID, repo,
 			payload.PRNumber, payload.DeliveryID)
 		if err != nil {
@@ -188,11 +210,30 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 			if !ok {
 				headSHA = pr.HeadSHA
 			}
+			recoveryKind := opts.usageKind
+			if recoveryKind == "" {
+				recoveryKind = jobs.TypeAutoReview
+				if job.Type == jobs.TypeIncrementalReview {
+					recoveryKind = jobs.TypeIncrementalReview
+				}
+			}
+			token := opts.claimToken
+			if !opts.command {
+				var err error
+				token, err = e.claimForRecovery(ctx, rctx, payload.PRNumber,
+					recoveryKind, payload.DeliveryID)
+				if err != nil {
+					return err
+				}
+			}
 			if err := e.Store.MarkCompleted(ctx, rctx, payload.PRNumber, headSHA,
-				existing.ID, opts.usageKind, payload.DeliveryID, "", opts.claimToken); err != nil {
+				existing.ID, recoveryKind, payload.DeliveryID, "", token); err != nil {
+				if token != "" {
+					e.releaseCommandClaim(ctx, payload.DeliveryID, token)
+				}
 				return err
 			}
-			log.Info("review command completed: finalized previously posted summary",
+			log.Info("review completed: finalized previously posted summary",
 				"head_sha", headSHA)
 			return nil
 		}
@@ -203,6 +244,47 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		rctx.LastReviewedSHA == pr.HeadSHA && rctx.ReviewStatus == "completed" {
 		log.Info("review skipped: head already reviewed", "head_sha", pr.HeadSHA)
 		return nil
+	}
+
+	// Plan limit admission for automatic reviews: claim the delivery
+	// as a pending usage reservation before model/GitHub side
+	// effects, exactly like commands. An exhausted limit posts the
+	// once-per-cycle upgrade comment and counts nothing. Command
+	// reviews claimed earlier in HandleCommand.
+	claimToken := opts.claimToken
+	releaseClaim := false
+	if !opts.command && payload.DeliveryID != "" {
+		usageKind := jobs.TypeAutoReview
+		if job.Type == jobs.TypeIncrementalReview {
+			usageKind = jobs.TypeIncrementalReview
+		}
+		claim, err := e.Store.ClaimUsage(ctx, rctx, payload.PRNumber,
+			usageKind, payload.DeliveryID)
+		if limitErr, ok := AsLimitReached(err); ok {
+			return e.postUsageLimitComment(ctx, rctx, payload, limitErr)
+		}
+		if err != nil {
+			return err
+		}
+		if claim.Status == UsageCompleted {
+			log.Info("review skipped: delivery already completed")
+			return nil
+		}
+		claimToken = claim.Token
+		releaseClaim = true
+		var stopHeartbeat func()
+		ctx, stopHeartbeat = e.withClaimHeartbeat(ctx, payload.DeliveryID, claimToken)
+		defer stopHeartbeat()
+		// Release the reservation unless MarkCompleted finalizes it,
+		// so permanent skips and failures never consume quota and a
+		// retry can claim immediately. Marker recovery above covers
+		// output already posted.
+		defer func() {
+			if releaseClaim {
+				e.releaseCommandClaim(context.WithoutCancel(ctx),
+					payload.DeliveryID, claimToken)
+			}
+		}()
 	}
 
 	incremental := !opts.forceFull && job.Type == jobs.TypeIncrementalReview &&
@@ -290,9 +372,7 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		HeadSHA: pr.HeadSHA, Plan: rctx.Plan,
 		InlinePosted: inlinePosted,
 	}
-	if opts.command {
-		summaryInput.DeliveryID = payload.DeliveryID
-	}
+	summaryInput.DeliveryID = payload.DeliveryID
 	summary := RenderSummary(summaryInput)
 	commentID, err := e.upsertSummary(ctx, installationID, repo, payload.PRNumber,
 		rctx.SummaryCommentID, summary)
@@ -319,9 +399,10 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		}
 	}
 	if err := e.Store.MarkCompleted(ctx, rctx, payload.PRNumber, pr.HeadSHA,
-		commentID, usageKind, payload.DeliveryID, model, opts.claimToken); err != nil {
+		commentID, usageKind, payload.DeliveryID, model, claimToken); err != nil {
 		return err
 	}
+	releaseClaim = false
 	critical, warning, suggestion := SeverityCounts(result.Findings)
 	e.completeCheck(ctx, log, installationID, repo, checkRun, "success",
 		"Review complete",

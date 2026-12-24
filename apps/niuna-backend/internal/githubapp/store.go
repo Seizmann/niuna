@@ -441,10 +441,11 @@ func repositoryInSet(repos []RepositoryRef, githubRepoID int64) bool {
 // EnqueueJob resolves the installation/repository rows for a PR or
 // comment event and enqueues the IDs-only job with delivery-ID dedupe,
 // so duplicate deliveries never double-enqueue (and therefore never
-// double-count usage in later steps). Work for suspended/uninstalled
-// installations and inactive/disabled/removed repositories is ignored
-// with a machine-readable reason; the limit-reached comment for
-// over-limit repositories arrives with plans/limits (step 7).
+// double-count usage). Work for suspended/uninstalled installations
+// and disabled/removed repositories is ignored with a
+// machine-readable reason. A PR or command on a free-plan repository
+// beyond the active limit enqueues a limit_comment job instead, so
+// the bot explains the limit once per PR rather than staying silent.
 func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult, error) {
 	selection := normalizeRepositorySelection(req.Installation.RepositorySelection)
 	req.Installation.RepositorySelection = selection
@@ -588,6 +589,7 @@ func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult
 	var inst installationRow
 	var repoID string
 	var ignored string
+	jobType := req.Type
 	err := s.inTx(ctx, func(tx pgx.Tx) error {
 		if err := lockInstallationTx(ctx, tx, req.Installation.ID); err != nil {
 			return err
@@ -625,10 +627,14 @@ func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult
 		switch {
 		case removed:
 			ignored = "repository_removed"
-		case !isActive:
-			ignored = "repository_inactive"
 		case !isEnabled:
 			ignored = "repository_disabled"
+		case !isActive && inst.plan != "paid":
+			// Beyond the free plan's active repositories: explain
+			// the limit on the PR (once) instead of reviewing.
+			jobType = jobs.TypeLimitComment
+		case !isActive:
+			ignored = "repository_inactive"
 		}
 		return nil
 	})
@@ -642,9 +648,9 @@ func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult
 	if err != nil {
 		return enqueueResult{}, fmt.Errorf("marshal job payload: %w", err)
 	}
-	dedupeKey := "github-delivery:" + req.DeliveryID + ":" + req.Type
+	dedupeKey := "github-delivery:" + req.DeliveryID + ":" + jobType
 	job, created, err := s.queue.Enqueue(ctx, jobs.EnqueueParams{
-		Type:           req.Type,
+		Type:           jobType,
 		InstallationID: &inst.id,
 		RepositoryID:   &repoID,
 		Payload:        payload,

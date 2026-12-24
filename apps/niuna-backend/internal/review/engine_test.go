@@ -133,6 +133,9 @@ type fakeStore struct {
 	// one-shot failure injection for partial-failure retry tests.
 	finalizeErrOnce      error
 	markCompletedErrOnce error
+	// claimLimitErr, when set, makes ClaimUsage fail with it for
+	// deliveries that do not already hold a pending claim.
+	claimLimitErr error
 }
 
 func (f *fakeStore) LoadContext(context.Context, int64, int64, int) (Context, error) {
@@ -201,6 +204,10 @@ func (f *fakeStore) UsageStatus(_ context.Context, deliveryID string) (string, e
 }
 func (f *fakeStore) ClaimUsage(_ context.Context, _ Context, _ int, _ string, deliveryID string) (UsageClaim, error) {
 	f.ensureUsageMaps()
+	if f.claimLimitErr != nil && f.usageStatus[deliveryID] != UsagePending &&
+		f.usageStatus[deliveryID] != UsageCompleted {
+		return UsageClaim{}, f.claimLimitErr
+	}
 	if f.usageStatus[deliveryID] == UsageCompleted {
 		return UsageClaim{Status: UsageCompleted}, nil
 	}
@@ -580,4 +587,9 @@ func TestEngineModelCache(t *testing.T) {
 	if store.loadCalls != 1 {
 		t.Fatalf("LoadModels called %d times, want 1 (cached)", store.loadCalls)
 	}
+}
+
+func (f *fakeStore) RecordUsage(_ context.Context, _ Context, _ int, usageKind, deliveryID string) error {
+	f.finalizeUsage(usageKind, deliveryID, "")
+	return nil
 }
