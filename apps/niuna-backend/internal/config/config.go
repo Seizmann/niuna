@@ -4,10 +4,14 @@
 package config
 
 import (
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -32,7 +36,24 @@ type Config struct {
 	WorkerEnabled bool
 	// WorkerConcurrency is how many jobs the worker runs at once.
 	WorkerConcurrency int
+	// GitHubAppID is the numeric GitHub App ID (0 when unconfigured).
+	GitHubAppID int64
+	// GitHubAppPrivateKey is the app RSA private key PEM, normalized from
+	// escaped-newline env form. Secret: never logged or echoed.
+	GitHubAppPrivateKey string
+	// GitHubWebhookSecret verifies webhook HMAC signatures. Secret.
+	GitHubWebhookSecret string
+	// GitHubAppSlug is the app slug used for @mentions (rexio-niuna).
+	GitHubAppSlug string
 }
+
+// GitHubAppConfigured reports whether app auth credentials are present.
+func (c Config) GitHubAppConfigured() bool {
+	return c.GitHubAppID > 0 && c.GitHubAppPrivateKey != ""
+}
+
+// WebhookConfigured reports whether webhook deliveries can be verified.
+func (c Config) WebhookConfigured() bool { return c.GitHubWebhookSecret != "" }
 
 // IsProduction reports whether the server runs in production mode.
 func (c Config) IsProduction() bool { return c.Env == "production" }
@@ -49,6 +70,7 @@ func loadFrom(getenv func(string) string) (Config, error) {
 		DatabaseMaxConns:  10,
 		LogLevel:          slog.LevelInfo,
 		WorkerConcurrency: 2,
+		GitHubAppSlug:     "rexio-niuna",
 	}
 
 	if v := strings.TrimSpace(getenv("APP_ENV")); v != "" {
@@ -122,5 +144,63 @@ func loadFrom(getenv func(string) string) (Config, error) {
 		cfg.WorkerConcurrency = n
 	}
 
+	if v := strings.TrimSpace(getenv("GITHUB_APP_ID")); v != "" {
+		id, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || id <= 0 {
+			return Config{}, fmt.Errorf("GITHUB_APP_ID must be a positive integer")
+		}
+		cfg.GitHubAppID = id
+	}
+	if v := strings.TrimSpace(getenv("GITHUB_APP_PRIVATE_KEY")); v != "" {
+		normalized := strings.ReplaceAll(v, `\n`, "\n")
+		if err := validateRSAPrivateKeyPEM(normalized); err != nil {
+			// Never echo key material.
+			return Config{}, fmt.Errorf("GITHUB_APP_PRIVATE_KEY must be a valid RSA private key PEM")
+		}
+		cfg.GitHubAppPrivateKey = normalized
+	}
+	if (cfg.GitHubAppID > 0) != (cfg.GitHubAppPrivateKey != "") {
+		return Config{}, fmt.Errorf(
+			"GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY must be set together")
+	}
+	cfg.GitHubWebhookSecret = strings.TrimSpace(getenv("GITHUB_WEBHOOK_SECRET"))
+	if v := strings.TrimSpace(getenv("GITHUB_APP_SLUG")); v != "" {
+		if !regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`).MatchString(v) {
+			return Config{}, fmt.Errorf("GITHUB_APP_SLUG must be a lowercase slug")
+		}
+		cfg.GitHubAppSlug = v
+	}
+	if cfg.IsProduction() {
+		// Production serves real webhooks: unverifiable deliveries and
+		// missing app auth are startup errors, not runtime surprises.
+		if !cfg.WebhookConfigured() {
+			return Config{}, fmt.Errorf(
+				"GITHUB_WEBHOOK_SECRET is required when APP_ENV=production")
+		}
+		if !cfg.GitHubAppConfigured() {
+			return Config{}, fmt.Errorf(
+				"GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are required when APP_ENV=production")
+		}
+	}
+
 	return cfg, nil
+}
+
+// validateRSAPrivateKeyPEM checks PEM structure without exposing material.
+func validateRSAPrivateKeyPEM(pemText string) error {
+	block, _ := pem.Decode([]byte(pemText))
+	if block == nil {
+		return fmt.Errorf("not PEM")
+	}
+	if _, err := x509.ParsePKCS1PrivateKey(block.Bytes); err == nil {
+		return nil
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+	if err != nil {
+		return err
+	}
+	if _, ok := parsed.(*rsa.PrivateKey); !ok {
+		return fmt.Errorf("not RSA")
+	}
+	return nil
 }

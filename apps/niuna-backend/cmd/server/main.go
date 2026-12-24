@@ -1,9 +1,9 @@
 // Command server is the RexiO Niuna backend entry point.
 //
-// Roadmap step 3 (backend foundation): config, structured logging, HTTP
-// server with health/readiness endpoints, Postgres pool, and the
-// Postgres-backed job worker skeleton. The webhook receiver, review
-// engine, and product API arrive in later roadmap steps
+// Roadmap steps 3-4: config, structured logging, HTTP server with
+// health/readiness endpoints, Postgres pool, job worker skeleton, and
+// the GitHub App webhook receiver with installation tracking. The
+// review engine and product API arrive in later roadmap steps
 // (REQUIREMENT.md section 10).
 package main
 
@@ -22,6 +22,7 @@ import (
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/buildinfo"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/config"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/db"
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/githubapp"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/jobs"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/server"
 )
@@ -76,9 +77,36 @@ func run() error {
 		logger.Info("job worker started", "concurrency", cfg.WorkerConcurrency)
 	}
 
+	// GitHub App auth client skeleton (step 4): constructed and validated
+	// now so bad credentials fail at startup; product API calls arrive
+	// with the review engine (step 5).
+	if cfg.GitHubAppConfigured() {
+		if _, err := githubapp.NewClient(
+			cfg.GitHubAppID, cfg.GitHubAppPrivateKey, githubapp.ClientOptions{},
+		); err != nil {
+			return fmt.Errorf("github app client: %w", err)
+		}
+		logger.Info("github app configured",
+			"app_id", cfg.GitHubAppID, "slug", cfg.GitHubAppSlug)
+	} else {
+		logger.Warn("github app not configured; webhook route reports not-configured")
+	}
+	var webhookHandler http.Handler
+	if pool != nil {
+		webhookHandler = githubapp.NewWebhookHandler(
+			cfg.GitHubWebhookSecret, cfg.GitHubAppSlug,
+			githubapp.NewDBStore(pool.Pool), logger)
+	} else {
+		webhookHandler = githubapp.NewWebhookHandler(
+			cfg.GitHubWebhookSecret, cfg.GitHubAppSlug, nil, logger)
+	}
+
 	httpServer := server.NewHTTPServer(
 		":"+strconv.Itoa(cfg.Port),
-		server.New(server.Options{Env: cfg.Env, DB: pinger, Logger: logger}),
+		server.New(server.Options{
+			Env: cfg.Env, DB: pinger, Webhook: webhookHandler,
+			GitHubAppConfigured: cfg.GitHubAppConfigured(), Logger: logger,
+		}),
 	)
 
 	errCh := make(chan error, 1)

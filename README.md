@@ -175,7 +175,7 @@ Each step lands as its own branch and pull request with human review.
 - [x] **1. Repository foundation** — pnpm workspace, app skeletons, CI,
   branch protection
 - [x] **2. Database schema** and migrations (Supabase Postgres)
-- [ ] **3. Backend foundation** — Go server, health check, config, jobs,
+- [x] **3. Backend foundation** — Go server, health check, config, jobs,
   deployment
 - [ ] **4. GitHub App** registration, webhook receiver, installation
   tracking
