@@ -1,0 +1,21 @@
+{
+  "description": "RexiO Niuna \u2014 AI code-review bot for GitHub pull requests",
+  "devDependencies": {
+    "turbo": "^2.11.17"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "AGPL-3.0-only",
+  "name": "niuna",
+  "packageManager": "pnpm@11.2.2",
+  "private": true,
+  "scripts": {
+    "build": "turbo run build",
+    "check": "pnpm run lint && pnpm run typecheck && pnpm run test && pnpm run build",
+    "lint": "turbo run lint",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck"
+  },
+  "version": "0.0.0"
+}
