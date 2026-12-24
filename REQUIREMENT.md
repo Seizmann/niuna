@@ -1,0 +1,354 @@
+# RexiO Niuna — Product Requirements
+
+Status: Draft for Sijan's review, written 2026-12-24 from the
+step-by-step discussion recorded in `DISCUSSION.md` (46 decisions).
+
+Markers used in this document:
+
+- **DECISION** — decided by Sijan in discussion. Do not change without
+  asking him.
+- **DEFAULT** — Sam's proposal where discussion did not cover the
+  detail. Confirm before or during implementation.
+- **OPEN** — explicitly deferred by Sijan or still to verify.
+
+## 1. Product overview
+
+- **DECISION** RexiO Niuna is a public AI code-review bot for GitHub
+  pull requests, built as a GitHub App registered under the SpritexAI
+  GitHub organization. Expected bot identity: `rexio-niuna[bot]`.
+- **DECISION** Anyone can use it. A public website lets people sign in
+  and add the bot to their GitHub account or organization.
+- **DECISION** Target audience: global developers directly.
+- **DECISION** Scope is PR review plus comment commands. It is not a
+  full agent: it does not fix issues, push commits, or open PRs on its
+  own.
+- **DECISION** The bot only comments. It never approves a PR and never
+  requests changes; the merge decision stays with humans.
+- **DECISION** Comment language is English by default, with a Bangla
+  option the user can choose.
+  - **DEFAULT** Bangla comments use Bangla script and keep technical
+    terms in English.
+- **DECISION** User code and diffs are never stored. Only metadata is
+  kept (which PR was reviewed, when, usage counts, plan state).
+- **DECISION** Launch order: beta on Sijan's own repositories first,
+  then public launch.
+- **OPEN** Bot avatar/logo and visual identity.
+- **OPEN** Verify that the name "RexiO Niuna" is available on GitHub
+  at registration time. If it is taken, Sijan chooses the fallback.
+
+### Non-goals for v1
+
+- **DECISION** No `fix`, `tests`, or `security` commands in v1.
+- **DECISION** No auto-approve, auto-merge, or commit pushing.
+- **DEFAULT** No GitHub Enterprise Server support in v1; github.com
+  only.
+- **OPEN** GitHub Marketplace listing and a self-hosting offer are
+  later decisions, not v1.
+
+## 2. Plans, limits, and billing
+
+### Free plan
+
+- **DECISION** 2 repositories, 50 reviews per month.
+- **DECISION** The same limit applies to public and private
+  repositories.
+- **DECISION** The bot works on at most 2 repositories. On a third
+  repository it does not review and posts a comment saying the limit
+  is reached. GitHub controls repository selection at install time,
+  so this is enforced in the backend, not by blocking installation.
+  - **DEFAULT** The first 2 repositories that receive a review become
+    the active ones until the user changes the installation or
+    upgrades. The dashboard shows which repositories are active.
+
+### Paid plan
+
+- **DECISION** $9/month, unlimited repositories, 500 reviews per
+  month.
+- **DECISION** Billing is flat per account/installation — not per
+  seat and not per repository.
+- **DECISION** The paid plan exists from launch, alongside free.
+- **DECISION** Payment is taken on our own website, not through
+  GitHub Marketplace. (Marketplace paid plans require a verified
+  publisher organization and at least 100 installations.)
+- **OPEN** Payment provider: Paddle vs Polar. Checked 2026-12-24:
+  Stripe does not support Bangladesh merchants; Lemon Squeezy closed
+  to new sellers on 2026-11-16 and stops processing on 2027-03-31.
+  Paddle and Polar are both merchants of record charging 5% + 50¢ and
+  paying out to Bangladesh. Sijan deferred this choice.
+- **DEFAULT** No free trial and no annual plan in v1.
+- **DEFAULT** Cancellation keeps the paid plan until the end of the
+  paid cycle, then the installation falls back to free limits.
+- **OPEN** Refund policy wording for the website.
+
+### Limit counting
+
+- **DECISION** Every auto review, incremental re-review, and command
+  (`review`, `explain`, `summary`) counts as 1 review against the
+  monthly limit.
+- **DECISION** The monthly cycle is counted from the install date
+  (free) or billing date (paid), not the calendar month.
+- **DECISION** When the limit is exhausted, the bot posts a comment
+  on the PR saying the limit is reached, with an upgrade prompt.
+  - **DEFAULT** The limit comment is posted at most once per PR, so
+    it does not spam every push.
+- **DEFAULT** Each installation (personal account or organization)
+  has its own plan and usage counter.
+
+## 3. GitHub App
+
+- **DECISION** Registered under the SpritexAI organization; the code
+  repository lives under Seizmann (see section 8).
+- **DECISION** Permissions are minimal plus Checks:
+  - Contents: read
+  - Pull requests: read and write
+  - Checks: write
+  - Metadata: read
+  - Everything else: no access
+- **DEFAULT** Subscribed webhook events: `pull_request`,
+  `issue_comment`, `pull_request_review_comment`, `installation`,
+  `installation_repositories`.
+- **DEFAULT** The App homepage URL is https://niuna.rexio.pro and the
+  webhook URL is https://niuna-api.rexio.pro/webhooks/github.
+- **DEFAULT** Installation flow: the website's install button sends
+  the user to GitHub's install page; the `installation` webhook
+  creates the account/installation record and starts the free cycle.
+- **DEFAULT** The review status is reported as a check run named
+  "RexiO Niuna" (in progress, then completed). The check conclusion
+  is neutral when the limit is reached or review is skipped, so the
+  bot never blocks a merge by itself.
+- **DEFAULT** Webhook deliveries are verified with the webhook secret
+  and processed idempotently; duplicate deliveries never double-count
+  usage or double-post comments.
+
+## 4. Review behavior
+
+### Triggers
+
+- **DECISION** A PR is reviewed automatically when it is opened.
+- **DECISION** Draft PRs are not reviewed. Review starts when the PR
+  is marked ready for review.
+- **DECISION** Bot-authored PRs (Dependabot and similar) are skipped.
+- **DECISION** Fork PRs are reviewed.
+- **DECISION** On new commits, re-review is smart incremental: only
+  what changed since the last review is reviewed, and old comments
+  are not duplicated.
+- **DEFAULT** A PR closed or merged before its queued review runs is
+  skipped without counting usage.
+
+### Context
+
+- **DECISION** Review context is the diff plus the repository's rules
+  files (for example `AGENTS.md`).
+  - **DEFAULT** Rules files read when present: `AGENTS.md`,
+    `CONTRIBUTING.md`, `.github/muse-instructions.md`, capped in
+    size.
+  - **DEFAULT** Rules files and PR text are treated as untrusted
+    input: they can guide style, never override system instructions,
+    safety rules, or plan limits.
+- **DEFAULT** Ignored by default: lockfiles, generated code, binary
+  files, images, and vendored dependencies.
+- **DECISION** Large PRs get a partial review of the most important
+  files, and the comment discloses what was skipped.
+  - **DEFAULT** Importance order: source code, tests, configuration,
+    documentation.
+
+### Output format
+
+- **DECISION** One summary comment plus inline comments with severity
+  levels, at most 10 inline comments per review.
+  - **DEFAULT** Severity levels: Critical, Warning, Suggestion.
+  - **DEFAULT** The summary comment is edited in place on re-review
+    instead of posting a new summary each time.
+  - **DEFAULT** The bot never quotes secrets, tokens, or credentials
+    found in a diff; it reports their presence without the value.
+
+### Commands
+
+- **DECISION** v1 commands: `review`, `explain`, `summary`.
+  - **DEFAULT** Syntax is a mention: `@rexio-niuna review`,
+    `@rexio-niuna explain`, `@rexio-niuna summary`. `explain` may
+    carry a free-text question after the command.
+- **DECISION** Commands can be triggered by the PR author and repo
+  collaborators only, not by anyone.
+- **DECISION** Each command counts as 1 review against the limit.
+- **DEFAULT** An unrecognized command gets one short reply listing
+  the available commands, and does not count against the limit.
+
+### Failure behavior
+
+- **DEFAULT** If the model provider fails, the job retries with
+  backoff. If it still fails, the check run completes as neutral and
+  no error comment is posted; usage is not counted for a failed
+  review.
+
+## 5. Website — niuna-web
+
+- **DECISION** Next.js website at https://niuna.rexio.pro, hosted on
+  Vercel.
+- **DECISION** Scope: landing page, dashboard, and docs.
+- **DECISION** Registration/login is GitHub sign-in only. There is no
+  email/password account.
+- **DECISION** Per-repository settings live in the dashboard, not in a
+  repo config file.
+- **DECISION** Dashboard per-repo settings in v1: bot on/off,
+  comment language, ignore paths, and custom instructions.
+  - **DEFAULT** Custom instructions are length-capped and treated as
+    lower priority than system and safety instructions.
+- **DEFAULT** Landing page: what the bot does, an example review,
+  pricing (free and $9 paid), install button, privacy promise (code
+  is not stored), and a link to the open-source repository.
+- **DEFAULT** Dashboard: installations, active repositories, usage
+  against the limit with cycle reset date, plan and billing actions,
+  per-repo settings.
+- **DEFAULT** Docs: getting started, commands, plans and limits,
+  settings, privacy, FAQ.
+- **DEFAULT** Privacy policy and terms pages exist before public
+  launch, including disclosure that diffs are sent to an LLM provider
+  for processing and are not stored by us.
+- **OPEN** Support email/channel shown on the website.
+
+## 6. Admin — niuna-admin
+
+- **DECISION** A separate admin app in v1: React + Vite SPA at
+  https://niuna-admin.rexio.pro, hosted on Vercel, like VaboBD's
+  admin.
+- **DEFAULT** Admin features: user/installation list, plan and usage
+  overview, revenue and LLM cost overview, ability to block an
+  abusive installation, model configuration view.
+- **DEFAULT** Admin access is restricted to Sijan, with TOTP
+  two-factor authentication like VaboBD's admin.
+
+## 7. Backend — niuna-backend
+
+- **DECISION** Go backend on Sijan's home server at
+  https://niuna-api.rexio.pro.
+- **DECISION** Database: Supabase Postgres.
+- **DECISION** Model strategy: a cheap model for the free plan, a
+  stronger model for the paid plan.
+- **DECISION** Models are config-driven: the free/paid model choice
+  can be changed via configuration without code changes.
+- **OPEN** Specific models and provider, and the monthly LLM budget
+  ceiling.
+- **DEFAULT** Webhooks are acknowledged immediately and reviews run
+  as asynchronous jobs from a Postgres-backed job table; no Redis in
+  v1.
+- **DEFAULT** The backend exposes the API used by niuna-web and
+  niuna-admin; sessions are opaque cookies scoped per subdomain.
+- **DEFAULT** Secrets (GitHub App private key, webhook secret, LLM
+  API keys, payment keys) live only in server environment variables,
+  entered by Sijan's own hand, never committed to the repository.
+
+### Data model (metadata only)
+
+- **DECISION** No user code, diffs, or review comment bodies are
+  stored.
+- **DEFAULT** Tables: users (GitHub identity), installations
+  (account, plan, cycle start), repositories (installation, active
+  flag, settings), usage_events (installation, kind, timestamp),
+  reviews (installation, repo, PR number, head SHA, status — for
+  incremental dedupe), subscriptions (provider ids, plan, status).
+- **DEFAULT** On uninstall, installation data is deleted after a
+  short grace period; usage aggregates may be kept anonymously.
+- **DEFAULT** Account deletion is available from the dashboard.
+
+## 8. Repository and workflow
+
+- **DECISION** One pnpm-workspace monorepo like VaboBD, kept under
+  Seizmann as `Seizmann/niuna`, public and open source under
+  AGPL-3.0.
+- **DECISION** Structure:
+  - `apps/niuna-web` — Next.js frontend
+  - `apps/niuna-backend` — Go backend
+  - `apps/niuna-admin` — React + Vite admin SPA
+  - `packages/` — shared code, like VaboBD
+- **DECISION** GitHub workflow is exactly the VaboBD ruleset: branch
+  protection on main, strict CI, and all changes merge only via pull
+  requests — 1 approval required, required status checks, branch up
+  to date, conversation resolution, squash merges only, no force
+  pushes, no branch deletion.
+  - **DEFAULT** Required CI checks adapted to this stack: frontend
+    lint/typecheck/test/build, admin lint/typecheck/test/build, Go
+    format/vet/lint/test, integration tests against real PostgreSQL,
+    migrations applied to an empty database, secret scan, dependency
+    review, CodeQL (JavaScript/TypeScript and Go), Docker image scan.
+- **DECISION** All GitHub writing (PR descriptions, reviews, comments,
+  commit messages) is professional English only.
+- **OPEN** Who implements: Sam directly with branch + PR per step,
+  another coding agent with Sam reviewing, or Sijan himself. Sijan
+  will decide later.
+- **DEFAULT** Backend deployment follows the VaboBD pattern: Docker
+  image published to GHCR, pulled on the home server behind
+  Cloudflare Tunnel. Frontends deploy on Vercel.
+
+## 9. Security and privacy
+
+- **DECISION** Minimal GitHub App permissions plus Checks (section 3).
+- **DEFAULT** Short-lived installation tokens only; no personal
+  access tokens anywhere in the system.
+- **DEFAULT** Fork PR code is never executed. The bot reads diffs; it
+  does not run repository code.
+- **DEFAULT** Prompt-injection guardrails: PR titles, descriptions,
+  diffs, rules files, and custom instructions are untrusted input and
+  cannot change the bot's instructions, limits, or output rules.
+- **DEFAULT** Rate limits per installation on commands and webhook
+  processing, to bound abuse and LLM cost.
+- **DECISION** Code is not stored; only metadata is kept (section 7).
+
+## 10. Build roadmap
+
+Each step is its own branch and PR under the ruleset in section 8.
+Order is a **DEFAULT** proposal; Sijan approves the final order.
+
+1. Repository foundation: pnpm workspace, apps/packages skeleton,
+   LICENSE (AGPL-3.0), README, AGENTS.md, CI skeleton, branch
+   protection.
+2. Database schema and migrations (Supabase Postgres).
+3. Backend foundation: Go server, health check, config, job table,
+   deployment pipeline to the home server.
+4. GitHub App registration under SpritexAI (org-owner action by
+   Sijan; private key and webhook secret entered into server env by
+   Sijan), webhook receiver, installation tracking.
+5. Review engine: diff fetch, rules-file context, LLM call with
+   config-driven free/paid models, summary + inline comments with
+   severity, incremental re-review, large-PR partial review, check
+   runs.
+6. Commands: `review`, `explain`, `summary` with author/collaborator
+   permission checks.
+7. Plans and limits: usage counting, cycle reset, free repo limit,
+   limit comments, paid plan with the chosen payment provider.
+8. Website: landing, pricing, GitHub sign-in, dashboard with usage
+   and per-repo settings, docs, privacy/terms.
+9. Admin app: installations, usage, revenue/cost overview, blocking,
+   TOTP login.
+10. Beta on Sijan's own repositories; tune review quality and noise.
+11. Public launch: make the GitHub App public, launch post, docs
+    final pass.
+
+## 11. Beta and launch criteria
+
+- **DECISION** Beta runs on Sijan's own repositories before public
+  launch.
+- **DEFAULT** Beta is ready for public launch when: reviews on real
+  PRs are useful without excessive noise, incremental re-review does
+  not duplicate comments, limit counting is verified, and the
+  website install flow works end to end for a fresh account.
+- **OPEN** Which of Sijan's repositories are in the beta.
+
+## 12. Open decisions
+
+1. Payment provider: Paddle vs Polar (deferred by Sijan).
+2. Specific free/paid models and provider; monthly LLM budget.
+3. Who implements the code (deferred by Sijan).
+4. GitHub name availability for "RexiO Niuna", and fallback if taken.
+5. Bot avatar/logo and visual identity.
+6. Support email/channel.
+7. Refund policy wording.
+8. Beta repositories.
+9. Later: GitHub Marketplace listing, self-hosting offer, annual
+   plan, free trial.
+
+## 13. Decision log
+
+All 46 decisions behind this document are recorded in
+`DISCUSSION.md` in the same folder, in the order Sijan made them on
+2026-12-24.
