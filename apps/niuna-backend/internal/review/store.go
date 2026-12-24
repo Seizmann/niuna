@@ -56,6 +56,7 @@ type Store interface {
 	MarkCompleted(ctx context.Context, c Context, prNumber int, headSHA string, summaryCommentID int64, usageKind, deliveryID, modelName string) error
 	MarkSkipped(ctx context.Context, c Context, prNumber int, headSHA string) error
 	MarkFailed(ctx context.Context, c Context, prNumber int, headSHA string) error
+	RecordUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID, modelName string) error
 }
 
 // ErrUnknownContext means the installation/repository rows do not exist
@@ -244,6 +245,28 @@ func (s *DBStore) MarkFailed(ctx context.Context, c Context, prNumber int, headS
 		return nil
 	}
 	return s.upsertReview(ctx, c, prNumber, headSHA, "failed", nil, false)
+}
+
+// RecordUsage inserts one usage event for a completed command
+// (command_review / command_explain / command_summary). Idempotent on
+// the webhook delivery ID, so a retried job never double-counts. The
+// model name is internal metadata only, never public output.
+func (s *DBStore) RecordUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID, modelName string) error {
+	var deliveryArg *string
+	if deliveryID != "" {
+		deliveryArg = &deliveryID
+	}
+	if _, err := s.pool.Exec(ctx, `
+		insert into public.usage_events
+			(installation_id, repository_id, kind, pr_number, github_delivery_id,
+			 model_name)
+		values ($1, $2, $3, $4, $5, $6)
+		on conflict (github_delivery_id) do nothing`,
+		c.InstallationID, c.RepositoryID, usageKind, prNumber, deliveryArg,
+		nullableString(modelName)); err != nil {
+		return fmt.Errorf("record command usage event: %w", err)
+	}
+	return nil
 }
 
 func nullableString(s string) *string {

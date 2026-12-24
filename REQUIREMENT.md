@@ -186,6 +186,18 @@ Markers used in this document:
 - **DECISION** Each command counts as 1 review against the limit.
 - **DEFAULT** An unrecognized command gets one short reply listing
   the available commands, and does not count against the limit.
+  Implemented in step 6: the help reply is one marker comment edited
+  in place, sent only to authorized users (PR author/collaborators);
+  unauthorized commanders are ignored silently. `review` forces a
+  fresh full review of the current head (usage kind
+  `command_review`); `summary`/`explain` post distinct marker
+  comments edited in place on repeat, never clobbering the review
+  summary, and are allowed on draft/bot-authored PRs while `review`
+  is not. On a closed PR, or `review` on a draft/bot PR, one brief
+  status comment explains why nothing ran and no usage counts. The
+  triggering comment is re-fetched by ID (body never stored); an
+  `explain` question and review-comment file/line context are used in
+  memory only.
 
 ### Failure behavior
 
@@ -332,7 +344,7 @@ Order is a **DEFAULT** proposal; Sijan approves the final order.
    severity, incremental re-review, large-PR partial review, check
    runs.
 6. Commands: `review`, `explain`, `summary` with author/collaborator
-   permission checks.
+   permission checks. (Implemented 2026-12-24; see section 4.)
 7. Plans and limits: usage counting, cycle reset, free repo limit,
    limit comments, paid plan with the chosen payment provider.
 8. Website: landing, pricing, GitHub sign-in, dashboard with usage

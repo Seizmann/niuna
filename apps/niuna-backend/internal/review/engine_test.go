@@ -35,6 +35,14 @@ type fakeGitHub struct {
 	checkTitle    string
 	checkSummary  string
 	nextCommentID int64
+	// command fakes
+	triggerComment githubapp.Comment
+	commentErr     error
+	permission     string
+	permissionErr  error
+	permissionFor  []string
+	existing       []githubapp.Comment
+	createdBodies  []string
 }
 
 func (f *fakeGitHub) GetPullRequest(context.Context, int64, string, int) (githubapp.PullRequest, error) {
@@ -52,15 +60,42 @@ func (f *fakeGitHub) GetFileContent(_ context.Context, _ int64, _, path, _ strin
 }
 func (f *fakeGitHub) CreateIssueComment(_ context.Context, _ int64, _ string, _ int, body string) (int64, error) {
 	f.summaryBodies = append(f.summaryBodies, body)
+	f.createdBodies = append(f.createdBodies, body)
 	if f.nextCommentID == 0 {
 		f.nextCommentID = 4242
 	}
-	return f.nextCommentID, nil
+	id := f.nextCommentID
+	f.nextCommentID++
+	f.existing = append(f.existing, githubapp.Comment{
+		ID: id, Body: body, Author: "rexio-niuna[bot]", AuthorBot: true,
+	})
+	return id, nil
 }
 func (f *fakeGitHub) UpdateIssueComment(_ context.Context, _ int64, _ string, commentID int64, body string) error {
 	f.updatedIDs = append(f.updatedIDs, commentID)
 	f.summaryBodies = append(f.summaryBodies, body)
+	for i := range f.existing {
+		if f.existing[i].ID == commentID {
+			f.existing[i].Body = body
+		}
+	}
 	return nil
+}
+func (f *fakeGitHub) GetIssueComment(context.Context, int64, string, int64) (githubapp.Comment, error) {
+	return f.triggerComment, f.commentErr
+}
+func (f *fakeGitHub) GetReviewComment(context.Context, int64, string, int64) (githubapp.Comment, error) {
+	return f.triggerComment, f.commentErr
+}
+func (f *fakeGitHub) ListIssueComments(context.Context, int64, string, int) ([]githubapp.Comment, error) {
+	return f.existing, nil
+}
+func (f *fakeGitHub) RepositoryPermission(_ context.Context, _ int64, _, username string) (string, error) {
+	f.permissionFor = append(f.permissionFor, username)
+	if f.permission == "" {
+		return "none", f.permissionErr
+	}
+	return f.permission, f.permissionErr
 }
 func (f *fakeGitHub) CreateReview(_ context.Context, _ int64, _ string, _ int, _ string, comments []githubapp.InlineComment) error {
 	f.inlineCount += len(comments)
@@ -85,6 +120,7 @@ type fakeStore struct {
 	models    map[string][]ModelConfig
 	completed []string // model names
 	usageKind string
+	usage     []string // "kind:delivery:model"
 	skipped   bool
 	failed    bool
 	loadCalls int
@@ -103,6 +139,11 @@ func (f *fakeStore) MarkCompleted(_ context.Context, _ Context, _ int, _ string,
 	f.usageKind = usageKind
 	return nil
 }
+func (f *fakeStore) RecordUsage(_ context.Context, _ Context, _ int, usageKind, deliveryID, modelName string) error {
+	f.usage = append(f.usage, usageKind+":"+deliveryID+":"+modelName)
+	f.usageKind = usageKind
+	return nil
+}
 func (f *fakeStore) MarkSkipped(context.Context, Context, int, string) error {
 	f.skipped = true
 	return nil
@@ -117,11 +158,13 @@ type fakeLLM struct {
 	err       error
 	calls     int
 	models    []string
+	messages  []llm.Message
 }
 
-func (f *fakeLLM) Complete(_ context.Context, model string, _ []llm.Message, _ llm.Params) (string, error) {
+func (f *fakeLLM) Complete(_ context.Context, model string, messages []llm.Message, _ llm.Params) (string, error) {
 	f.calls++
 	f.models = append(f.models, model)
+	f.messages = messages
 	if f.err != nil {
 		return "", f.err
 	}

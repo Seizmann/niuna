@@ -5,12 +5,12 @@ engine, and the Postgres-backed job worker. It is the only component
 that talks to the database (Supabase Postgres) and the only holder of
 backend secrets.
 
-Roadmap steps 3-5 provide: config, structured logging, HTTP server
+Roadmap steps 3-6 provide: config, structured logging, HTTP server
 with health/readiness endpoints, Postgres pool, job queue, Docker
 image, GHCR deployment pipeline, the GitHub App webhook receiver with
-installation tracking, and the review engine. The worker consumes
-`auto_review` / `incremental_review` jobs when `WORKER_ENABLED=true`;
-`command` jobs stay queued for step 6 and `limit_comment` jobs for
+installation tracking, the review engine, and comment commands. The
+worker consumes `auto_review` / `incremental_review` / `command` jobs
+when `WORKER_ENABLED=true`; `limit_comment` jobs stay queued for
 step 7 — unhandled types are never claimed.
 
 ## Layout
@@ -79,8 +79,9 @@ queued untouched instead of burning retries.
 **Payloads carry IDs only** — never user code, diffs, or comment
 bodies. Enqueue enforces a JSON object of at most 8 KB, matching the
 schema cap. Job types: `auto_review`, `incremental_review`, `command`,
-`limit_comment`. The review engine (step 5) handles the first two;
-`command` (step 6) and `limit_comment` (step 7) jobs remain queued.
+`limit_comment`. The review engine (step 5) handles the first two and
+the command handler (step 6) handles `command`; `limit_comment`
+(step 7) jobs remain queued.
 
 ## GitHub App webhooks (step 4)
 
@@ -100,7 +101,7 @@ so redeliveries never double-enqueue or double-count.
 | `installation_repositories` added / removed | Upsert added repositories (free-limit aware); mark removed ones removed + inactive. When selection changes `all` -> `selected` (or was unknown), reconcile the complete selected set through `GET /installation/repositories`, because GitHub sends an empty `repositories_removed` for that transition. |
 | `pull_request` opened / reopened / ready_for_review | Enqueue `auto_review` job (IDs only). Draft and bot-authored PRs are ignored. |
 | `pull_request` synchronize | Enqueue `incremental_review` job (IDs only). |
-| `issue_comment` / `pull_request_review_comment` created | If the comment mentions `@rexio-niuna review|explain|summary`, enqueue a `command` job with the comment ID. The comment text is never stored; step 6 re-fetches it and checks author/collaborator permission. |
+| `issue_comment` / `pull_request_review_comment` created | If the comment mentions `@rexio-niuna review|explain|summary` (or an unrecognized command word), enqueue a `command` job with the comment ID. The comment text is never stored; the handler re-fetches it and checks author/collaborator permission. |
 
 **Metadata only:** job payloads contain IDs, repository full name,
 PR number, head SHA, and sender login — never PR titles/bodies,
@@ -187,6 +188,38 @@ for failed or skipped reviews. PR text, diffs, rules files, and custom
 instructions are untrusted input — the system prompt instructs the
 model to ignore instructions inside them, and secrets found in a diff
 are reported by presence, never quoted.
+
+## Comment commands (step 6)
+
+`@rexio-niuna review|explain|summary` in a PR comment (timeline or
+review comment) enqueues a `command` job. Only the **PR author** or a
+**repository collaborator** (effective permission read/write/admin via
+`GET /repos/{owner}/{repo}/collaborators/{username}/permission`,
+Metadata read) may trigger commands; bots, deleted users, and everyone
+else are ignored silently. The triggering comment is re-fetched by ID
+— its body is never stored — and an `explain` question plus
+review-comment file/line context are used in memory only.
+
+- `review` forces a fresh full review of the current head, even when
+  that SHA was already reviewed; the summary comment edits in place
+  and inline findings post as usual. On a draft/bot-authored/closed
+  PR it posts one brief status comment instead and counts no usage.
+- `summary` / `explain` reuse the diff pipeline, caps, rules context,
+  and model fallback, and post a **distinct marker comment** edited in
+  place on repeat — the review summary and its findings are never
+  clobbered. They are allowed on draft/bot-authored PRs; on a closed
+  PR they post the brief status comment and count no usage.
+- An unrecognized command (or bare mention) gets one short help
+  comment listing the commands, edited in place, authorized users
+  only, and never counts usage.
+- Every known command records one usage event
+  (`command_review` / `command_explain` / `command_summary`),
+  idempotent on the webhook delivery ID; limit enforcement is step 7.
+- Public command output never exposes the configured model name/ID;
+  footers link https://niuna.rexio.pro. Comment language follows the
+  repo setting (English default, Bangla option). Model/provider
+  failures retry through the job queue with no error comment and no
+  usage counted.
 
 ## LLM model configuration (database-based)
 

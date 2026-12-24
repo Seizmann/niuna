@@ -144,6 +144,25 @@ func TestIntegrationReviewStoreAndModels(t *testing.T) {
 		t.Fatalf("usage count=%d model=%q, want 1 / model--primary", usageCount, modelName)
 	}
 
+	// Command usage: idempotent on delivery ID, kind recorded.
+	commandDelivery := fmt.Sprintf("command-delivery-%d", unique)
+	for i := 0; i < 2; i++ {
+		if err := store.RecordUsage(ctx, rctx, 7,
+			"command_summary", commandDelivery, "model--primary"); err != nil {
+			t.Fatalf("record command usage %d: %v", i, err)
+		}
+	}
+	var commandUsage int
+	if err := pool.QueryRow(ctx, `
+		select count(*) from public.usage_events
+		where installation_id = $1 and kind = 'command_summary'`,
+		installationID).Scan(&commandUsage); err != nil {
+		t.Fatalf("count command usage: %v", err)
+	}
+	if commandUsage != 1 {
+		t.Fatalf("command usage count=%d, want 1 (delivery dedupe)", commandUsage)
+	}
+
 	rctx, err = store.LoadContext(ctx, installationGitHubID, repoGitHubID, 7)
 	if err != nil {
 		t.Fatalf("reload context: %v", err)

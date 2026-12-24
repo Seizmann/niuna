@@ -1,9 +1,9 @@
 // Command server is the RexiO Niuna backend entry point.
 //
-// Roadmap steps 3-5: config, structured logging, HTTP server with
+// Roadmap steps 3-6: config, structured logging, HTTP server with
 // health/readiness endpoints, Postgres pool, GitHub App webhook receiver
-// with installation tracking, and the review engine worker. Commands,
-// billing, and the product API arrive in later roadmap steps
+// with installation tracking, and the review/command worker. Billing
+// and the product API arrive in later roadmap steps
 // (REQUIREMENT.md section 10).
 package main
 
@@ -90,8 +90,9 @@ func run() error {
 	if cfg.WorkerEnabled {
 		// Config validation guarantees database, GitHub App, and the
 		// AUTH_ENCRYPTION_KEY master key when the worker is on. LLM
-		// provider/model config itself lives in llm_models. Only review
-		// job types are registered: command jobs stay queued for step 6.
+		// provider/model config itself lives in llm_models. Review and
+		// command job types are registered; limit_comment stays queued
+		// for step 7.
 		box, err := secretbox.NewBox(cfg.AuthEncryptionKey)
 		if err != nil {
 			return fmt.Errorf("secret box: %w", err)
@@ -108,10 +109,11 @@ func run() error {
 		})
 		worker.Register(jobs.TypeAutoReview, engine.Handle)
 		worker.Register(jobs.TypeIncrementalReview, engine.Handle)
+		worker.Register(jobs.TypeCommand, engine.HandleCommand)
 		go worker.Run(ctx)
-		logger.Info("review worker started", "concurrency", cfg.WorkerConcurrency)
+		logger.Info("review/command worker started", "concurrency", cfg.WorkerConcurrency)
 	} else {
-		logger.Info("review worker disabled (WORKER_ENABLED=false); webhook-only mode")
+		logger.Info("worker disabled (WORKER_ENABLED=false); webhook-only mode")
 	}
 	var webhookHandler http.Handler
 	if pool != nil {

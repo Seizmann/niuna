@@ -418,16 +418,34 @@ func enqueueResponse(res enqueueResult, err error) (string, map[string]any, erro
 	return "accepted", map[string]any{"job_id": res.JobID}, nil
 }
 
+// CommandUnknown is enqueued when the bot is mentioned with an
+// unrecognized command word (or a bare mention). The command handler
+// replies with short help for authorized users only and never counts
+// usage for it (REQUIREMENT.md section 4 DEFAULT).
+const CommandUnknown = "unknown"
+
 // parseCommand extracts a v1 command (review/explain/summary) from a
-// comment mentioning the bot, e.g. "@rexio-niuna review". Returns "" when
-// there is no recognized command. Permission checks happen in step 6.
+// comment mentioning the bot, e.g. "@rexio-niuna review". A mention
+// followed by any other word, or a bare mention, returns
+// CommandUnknown so authorized users get a help reply. Returns "" when
+// the bot is not mentioned at all. Permission checks happen in the
+// command handler; the comment body is never stored.
 func parseCommand(slug, body string) string {
-	pattern := regexp.MustCompile(`(?i)@` + regexp.QuoteMeta(slug) + `\s+(review|explain|summary)\b`)
-	m := pattern.FindStringSubmatch(body)
+	mention := `(?i)@` + regexp.QuoteMeta(slug) + `\b`
+	known := regexp.MustCompile(mention + `\s+(review|explain|summary)\b`)
+	if m := known.FindStringSubmatch(body); m != nil {
+		return strings.ToLower(m[1])
+	}
+	anyMention := regexp.MustCompile(mention + `(?:\s+([A-Za-z][A-Za-z-]*))?`)
+	m := anyMention.FindStringSubmatch(body)
 	if m == nil {
 		return ""
 	}
-	return strings.ToLower(m[1])
+	// Any immediate word after the mention that is not a v1 command is
+	// an unrecognized command attempt; a bare mention gets help too.
+	// The handler only replies to authorized users and edits one help
+	// comment in place, so this cannot spam a thread.
+	return CommandUnknown
 }
 
 // SignatureForTest computes the X-Hub-Signature-256 value for a body.

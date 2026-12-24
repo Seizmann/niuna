@@ -58,8 +58,11 @@ Mention the bot in a pull request comment:
 | `@rexio-niuna summary` | Post a summary of the pull request |
 
 Commands can be triggered by the **PR author and repository collaborators**
-only. Every review — automatic, incremental, or command — counts as
-**1 review** against the plan limit.
+only; everyone else is ignored silently. `review` forces a fresh full
+review, while `summary` and `explain` each keep one comment updated in
+place. An unrecognized command gets a short help reply. Every review —
+automatic, incremental, or command — counts as **1 review** against the
+plan limit.
 
 ## 🔄 How it works
 
@@ -180,9 +183,9 @@ Each step lands as its own branch and pull request with human review.
   deployment
 - [x] **4. GitHub App** registration, webhook receiver, installation
   tracking
-- [ ] **5. Review engine** — diff + rules context, summary and inline
+- [x] **5. Review engine** — diff + rules context, summary and inline
   comments, incremental re-review, check runs
-- [ ] **6. Commands** — `review`, `explain`, `summary` with permission
+- [x] **6. Commands** — `review`, `explain`, `summary` with permission
   checks
 - [ ] **7. Plans and limits** — usage counting, free/paid enforcement,
   billing
