@@ -57,3 +57,15 @@ jobs:
 
       - name: Run schema assertions
         run: psql -v ON_ERROR_STOP=1 -f supabase/tests/schema_assertions.sql
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: apps/niuna-backend/go.mod
+          cache: false
+
+      - name: Backend job-queue integration tests
+        working-directory: apps/niuna-backend
+        env:
+          TEST_DATABASE_URL: postgres://${{ env.PGUSER }}:${{ env.PGPASSWORD }}@localhost:${{ env.PGPORT }}/${{ env.PGDATABASE }}?sslmode=disable
+        run: go test -race -count=1 -run Integration -v ./internal/jobs/

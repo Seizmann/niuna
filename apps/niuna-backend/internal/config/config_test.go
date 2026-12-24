@@ -1,0 +1,80 @@
+package config
+
+import (
+	"log/slog"
+	"strings"
+	"testing"
+)
+
+func envGetter(env map[string]string) func(string) string {
+	return func(key string) string { return env[key] }
+}
+
+func TestLoadDefaults(t *testing.T) {
+	cfg, err := loadFrom(envGetter(nil))
+	if err != nil {
+		t.Fatalf("load defaults: %v", err)
+	}
+	if cfg.Env != "development" || cfg.Port != 8080 || cfg.DatabaseURL != "" ||
+		cfg.LogLevel != slog.LevelInfo || cfg.WorkerEnabled || cfg.WorkerConcurrency != 2 {
+		t.Fatalf("unexpected defaults: %+v", cfg)
+	}
+}
+
+func TestLoadProductionRequiresDatabase(t *testing.T) {
+	_, err := loadFrom(envGetter(map[string]string{"APP_ENV": "production"}))
+	if err == nil || !strings.Contains(err.Error(), "DATABASE_URL is required") {
+		t.Fatalf("expected DATABASE_URL requirement, got %v", err)
+	}
+}
+
+func TestLoadProductionOK(t *testing.T) {
+	cfg, err := loadFrom(envGetter(map[string]string{
+		"APP_ENV":            "production",
+		"DATABASE_URL":       "postgres://user:pass@localhost:5432/niuna",
+		"PORT":               "18080",
+		"LOG_LEVEL":          "debug",
+		"WORKER_ENABLED":     "true",
+		"WORKER_CONCURRENCY": "4",
+	}))
+	if err != nil {
+		t.Fatalf("load production: %v", err)
+	}
+	if !cfg.IsProduction() || cfg.Port != 18080 || cfg.LogLevel != slog.LevelDebug ||
+		!cfg.WorkerEnabled || cfg.WorkerConcurrency != 4 {
+		t.Fatalf("unexpected config: %+v", cfg)
+	}
+}
+
+func TestLoadRejectsInvalidValues(t *testing.T) {
+	cases := map[string]map[string]string{
+		"bad env":        {"APP_ENV": "staging"},
+		"bad port":       {"PORT": "99999"},
+		"non-numeric":    {"PORT": "http"},
+		"bad log level":  {"LOG_LEVEL": "verbose"},
+		"bad worker":     {"WORKER_ENABLED": "yes-please"},
+		"worker no db":   {"WORKER_ENABLED": "true"},
+		"bad db url":     {"DATABASE_URL": "mysql://localhost/db"},
+		"bad max conns":  {"DATABASE_MAX_CONNS": "0"},
+		"bad concurreny": {"WORKER_CONCURRENCY": "100"},
+	}
+	for name, env := range cases {
+		t.Run(name, func(t *testing.T) {
+			if _, err := loadFrom(envGetter(env)); err == nil {
+				t.Fatalf("expected error for %v", env)
+			}
+		})
+	}
+}
+
+func TestLoadErrorNeverEchoesDatabaseURL(t *testing.T) {
+	_, err := loadFrom(envGetter(map[string]string{
+		"DATABASE_URL": "postgres://user:super-secret-value@",
+	}))
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(err.Error(), "super-secret-value") {
+		t.Fatalf("error leaked credentials: %v", err)
+	}
+}
