@@ -89,12 +89,21 @@ begin
                    and conname = 'usage_events_status_completed_at_check') then
     raise exception 'usage_events claim constraint missing';
   end if;
+  -- No legacy row may retain a NULL or otherwise invalid status:
+  -- a CHECK alone would let NULL through as unknown, so the
+  -- migration backfills NULLs and sets status NOT NULL explicitly.
+  if exists (select 1 from public.usage_events
+             where status is null
+                or status not in ('pending', 'completed')) then
+    raise exception 'usage row with null or invalid status';
+  end if;
   -- Legacy pending rows must have been reconciled by the migration
   -- into takeover-eligible claims before the constraint validated.
   if exists (select 1 from public.usage_events
              where status = 'pending'
                and (completed_at is not null
                     or claim_token is null
+                    or claim_token = ''
                     or claim_expires_at is null)) then
     raise exception 'pending usage row without claim lease';
   end if;
@@ -236,6 +245,14 @@ begin
   end if;
 
   -- Invalid usage status / inconsistent completion time rejected.
+  begin
+    insert into public.usage_events
+      (installation_id, kind, github_delivery_id, status)
+    values (v_installation, 'auto_review', 'delivery-null-status', null);
+    raise exception 'null usage status was not rejected';
+  exception when not_null_violation then
+    null; -- expected
+  end;
   begin
     update public.usage_events set status = 'counted'
     where github_delivery_id = 'delivery-pending';
