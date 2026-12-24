@@ -1,0 +1,417 @@
+package review
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/githubapp"
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/jobs"
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/llm"
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/secretbox"
+)
+
+// --- fakes -----------------------------------------------------------------
+
+type fakeGitHub struct {
+	pr            githubapp.PullRequest
+	prErr         error
+	files         []githubapp.PRFile
+	compareFiles  []githubapp.PRFile
+	compareErr    error
+	rules         map[string]string
+	reviewErr     error
+	summaryBodies []string
+	updatedIDs    []int64
+	inlineCount   int
+	checkCreated  bool
+	checkDone     string // conclusion
+	nextCommentID int64
+}
+
+func (f *fakeGitHub) GetPullRequest(context.Context, int64, string, int) (githubapp.PullRequest, error) {
+	return f.pr, f.prErr
+}
+func (f *fakeGitHub) ListPullRequestFiles(context.Context, int64, string, int) ([]githubapp.PRFile, error) {
+	return f.files, nil
+}
+func (f *fakeGitHub) CompareFiles(context.Context, int64, string, string, string) ([]githubapp.PRFile, error) {
+	return f.compareFiles, f.compareErr
+}
+func (f *fakeGitHub) GetFileContent(_ context.Context, _ int64, _, path, _ string, _ int) (string, bool, error) {
+	content, ok := f.rules[path]
+	return content, ok, nil
+}
+func (f *fakeGitHub) CreateIssueComment(_ context.Context, _ int64, _ string, _ int, body string) (int64, error) {
+	f.summaryBodies = append(f.summaryBodies, body)
+	if f.nextCommentID == 0 {
+		f.nextCommentID = 4242
+	}
+	return f.nextCommentID, nil
+}
+func (f *fakeGitHub) UpdateIssueComment(_ context.Context, _ int64, _ string, commentID int64, body string) error {
+	f.updatedIDs = append(f.updatedIDs, commentID)
+	f.summaryBodies = append(f.summaryBodies, body)
+	return nil
+}
+func (f *fakeGitHub) CreateReview(_ context.Context, _ int64, _ string, _ int, _ string, comments []githubapp.InlineComment) error {
+	f.inlineCount += len(comments)
+	return f.reviewErr
+}
+func (f *fakeGitHub) CreateCheckRun(context.Context, int64, string, string) (githubapp.CheckRun, error) {
+	f.checkCreated = true
+	return githubapp.CheckRun{ID: 55}, nil
+}
+func (f *fakeGitHub) CompleteCheckRun(_ context.Context, _ int64, _ string, _ int64, conclusion, _, _ string) error {
+	f.checkDone = conclusion
+	return nil
+}
+
+type fakeStore struct {
+	ctx       Context
+	models    map[string][]ModelConfig
+	completed []string // model names
+	usageKind string
+	skipped   bool
+	failed    bool
+	loadCalls int
+}
+
+func (f *fakeStore) LoadContext(context.Context, int64, int64, int) (Context, error) {
+	return f.ctx, nil
+}
+func (f *fakeStore) LoadModels(_ context.Context, tier string) ([]ModelConfig, error) {
+	f.loadCalls++
+	return f.models[tier], nil
+}
+func (f *fakeStore) MarkRunning(context.Context, Context, int, string) error { return nil }
+func (f *fakeStore) MarkCompleted(_ context.Context, _ Context, _ int, _ string, _ int64, usageKind, _, modelName string) error {
+	f.completed = append(f.completed, modelName)
+	f.usageKind = usageKind
+	return nil
+}
+func (f *fakeStore) MarkSkipped(context.Context, Context, int, string) error {
+	f.skipped = true
+	return nil
+}
+func (f *fakeStore) MarkFailed(context.Context, Context, int, string) error {
+	f.failed = true
+	return nil
+}
+
+type fakeLLM struct {
+	responses []string
+	err       error
+	calls     int
+	models    []string
+}
+
+func (f *fakeLLM) Complete(_ context.Context, model string, _ []llm.Message, _ llm.Params) (string, error) {
+	f.calls++
+	f.models = append(f.models, model)
+	if f.err != nil {
+		return "", f.err
+	}
+	if len(f.responses) == 0 {
+		return `{"summary":"ok","findings":[]}`, nil
+	}
+	resp := f.responses[0]
+	f.responses = f.responses[1:]
+	return resp, nil
+}
+
+// --- helpers ---------------------------------------------------------------
+
+func testBox(t *testing.T) *secretbox.Box {
+	t.Helper()
+	box, err := secretbox.NewBox(bytes.Repeat([]byte{7}, 32))
+	if err != nil {
+		t.Fatalf("box: %v", err)
+	}
+	return box
+}
+
+func modelRow(t *testing.T, box *secretbox.Box, tier, label, model string, priority int) ModelConfig {
+	t.Helper()
+	encrypted, err := box.Encrypt("sk-test-" + label)
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	return ModelConfig{
+		ID: label + "-id", Tier: tier, Label: label,
+		BaseURL: "https://llm.example.test/v1", Model: model,
+		APIKeyEncrypted: encrypted, Priority: priority,
+		Temperature: 0.2, MaxOutputTokens: 4096, TimeoutSeconds: 30,
+	}
+}
+
+func baseContext() Context {
+	return Context{
+		InstallationID: "inst-uuid", GitHubInstallationID: 99,
+		Plan: "free", InstallationStatus: "active",
+		RepositoryID: "repo-uuid", RepoFullName: "acme/widgets",
+		RepoActive: true, RepoEnabled: true, Language: "en",
+	}
+}
+
+func reviewJob(jobType string) jobs.Job {
+	payload, _ := json.Marshal(map[string]any{
+		"delivery_id":            "delivery-1",
+		"github_installation_id": 99,
+		"github_repository_id":   1234,
+		"repository_full_name":   "acme/widgets",
+		"pr_number":              7,
+		"head_sha":               "abcdef1234567890abcdef1234567890abcdef12",
+	})
+	return jobs.Job{ID: "job-1", Type: jobType, Payload: payload}
+}
+
+const headSHA = "abcdef1234567890abcdef1234567890abcdef12"
+
+func openPR() githubapp.PullRequest {
+	return githubapp.PullRequest{
+		Number: 7, State: "open", Title: "Add cache", Author: "sijan",
+		HeadSHA: headSHA, BaseSHA: "1111111111111111111111111111111111111111",
+	}
+}
+
+func engineWith(t *testing.T, gh *fakeGitHub, store *fakeStore, llmByLabel map[string]*fakeLLM) *Engine {
+	t.Helper()
+	return &Engine{
+		GitHub: gh,
+		Store:  store,
+		Box:    testBox(t),
+		NewLLMClient: func(baseURL, apiKey string, timeout time.Duration) (LLM, error) {
+			label := strings.TrimPrefix(apiKey, "sk-test-")
+			fake, ok := llmByLabel[label]
+			if !ok {
+				return nil, fmt.Errorf("no fake llm for label %q", label)
+			}
+			return fake, nil
+		},
+	}
+}
+
+// --- tests -----------------------------------------------------------------
+
+func TestEngineAutoReviewFlow(t *testing.T) {
+	box := testBox(t)
+	gh := &fakeGitHub{
+		pr:    openPR(),
+		files: []githubapp.PRFile{file("src/main.go", "@@ -1,3 +1,3 @@\n a\n+b\n c", 1)},
+		rules: map[string]string{"AGENTS.md": "Be kind."},
+	}
+	store := &fakeStore{
+		ctx: baseContext(),
+		models: map[string][]ModelConfig{
+			"free": {modelRow(t, box, "free", "primary", "free-model", 10)},
+		},
+	}
+	fake := &fakeLLM{responses: []string{
+		`{"summary":"Adds caching.","findings":[{"path":"src/main.go","line":2,"severity":"warning","title":"Race","body":"Guard the map."}]}`,
+	}}
+	engine := engineWith(t, gh, store, map[string]*fakeLLM{"primary": fake})
+	if err := engine.Handle(context.Background(), reviewJob(jobs.TypeAutoReview)); err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if gh.inlineCount != 1 {
+		t.Fatalf("inline comments = %d, want 1", gh.inlineCount)
+	}
+	if len(gh.summaryBodies) != 1 || !strings.Contains(gh.summaryBodies[0], "Adds caching") {
+		t.Fatalf("summary = %v", gh.summaryBodies)
+	}
+	if !gh.checkCreated || gh.checkDone != "success" {
+		t.Fatalf("check created=%v done=%q", gh.checkCreated, gh.checkDone)
+	}
+	if len(store.completed) != 1 || store.completed[0] != "free-model" ||
+		store.usageKind != jobs.TypeAutoReview {
+		t.Fatalf("completed=%v usage=%q", store.completed, store.usageKind)
+	}
+}
+
+func TestEngineFallsBackToNextModel(t *testing.T) {
+	box := testBox(t)
+	gh := &fakeGitHub{
+		pr:    openPR(),
+		files: []githubapp.PRFile{file("a.go", simplePatch, 1)},
+	}
+	store := &fakeStore{
+		ctx: baseContext(),
+		models: map[string][]ModelConfig{
+			"free": {
+				modelRow(t, box, "free", "primary", "model-a", 10),
+				modelRow(t, box, "free", "backup", "model-b", 20),
+			},
+			"paid": {modelRow(t, box, "paid", "paidonly", "model-p", 10)},
+		},
+	}
+	primary := &fakeLLM{err: errors.New("provider 500")}
+	backup := &fakeLLM{responses: []string{`{"summary":"from backup","findings":[]}`}}
+	engine := engineWith(t, gh, store, map[string]*fakeLLM{
+		"primary": primary, "backup": backup,
+	})
+	if err := engine.Handle(context.Background(), reviewJob(jobs.TypeAutoReview)); err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if len(store.completed) != 1 || store.completed[0] != "model-b" {
+		t.Fatalf("completed model = %v, want model-b fallback", store.completed)
+	}
+	if !strings.Contains(gh.summaryBodies[0], "from backup") {
+		t.Fatalf("summary not from backup: %v", gh.summaryBodies)
+	}
+}
+
+func TestEngineAllModelsFailRetriesJob(t *testing.T) {
+	box := testBox(t)
+	gh := &fakeGitHub{pr: openPR(), files: []githubapp.PRFile{file("a.go", simplePatch, 1)}}
+	store := &fakeStore{
+		ctx: baseContext(),
+		models: map[string][]ModelConfig{
+			"free": {modelRow(t, box, "free", "primary", "model-a", 10)},
+		},
+	}
+	engine := engineWith(t, gh, store, map[string]*fakeLLM{
+		"primary": {err: errors.New("provider down")},
+	})
+	err := engine.Handle(context.Background(), reviewJob(jobs.TypeAutoReview))
+	if err == nil {
+		t.Fatal("expected error for job retry path")
+	}
+	if len(gh.summaryBodies) != 0 {
+		t.Fatal("error comment must not be posted on model failure")
+	}
+	if gh.checkDone != "neutral" {
+		t.Fatalf("check conclusion = %q, want neutral", gh.checkDone)
+	}
+	if !store.failed || len(store.completed) != 0 {
+		t.Fatalf("failed=%v completed=%v", store.failed, store.completed)
+	}
+}
+
+func TestEngineNoModelsConfigured(t *testing.T) {
+	gh := &fakeGitHub{pr: openPR(), files: []githubapp.PRFile{file("a.go", simplePatch, 1)}}
+	store := &fakeStore{ctx: baseContext(), models: map[string][]ModelConfig{}}
+	engine := engineWith(t, gh, store, nil)
+	err := engine.Handle(context.Background(), reviewJob(jobs.TypeAutoReview))
+	if err == nil || !strings.Contains(err.Error(), "llm-model add") {
+		t.Fatalf("expected actionable no-model error, got %v", err)
+	}
+}
+
+func TestEngineIncrementalAndDuplicateSkip(t *testing.T) {
+	box := testBox(t)
+	rctx := baseContext()
+	rctx.LastReviewedSHA = "1111111111111111111111111111111111111111"
+	rctx.SummaryCommentID = 4242
+	rctx.ReviewStatus = "completed"
+	gh := &fakeGitHub{
+		pr:           openPR(),
+		compareFiles: []githubapp.PRFile{file("a.go", simplePatch, 1)},
+		files:        []githubapp.PRFile{file("full.go", simplePatch, 1)},
+	}
+	store := &fakeStore{
+		ctx: rctx,
+		models: map[string][]ModelConfig{
+			"free": {modelRow(t, box, "free", "primary", "free-model", 10)},
+		},
+	}
+	engine := engineWith(t, gh, store, map[string]*fakeLLM{"primary": {}})
+	if err := engine.Handle(context.Background(), reviewJob(jobs.TypeIncrementalReview)); err != nil {
+		t.Fatalf("handle incremental: %v", err)
+	}
+	if len(gh.updatedIDs) != 1 || gh.updatedIDs[0] != 4242 {
+		t.Fatalf("summary not edited in place: %v", gh.updatedIDs)
+	}
+	if !strings.Contains(gh.summaryBodies[0], "Incremental re-review") {
+		t.Fatalf("incremental note missing: %s", gh.summaryBodies[0])
+	}
+	if store.usageKind != jobs.TypeIncrementalReview {
+		t.Fatalf("usage kind = %q", store.usageKind)
+	}
+
+	// Same head already reviewed: skip without calling the model.
+	rctx.LastReviewedSHA = headSHA
+	store.ctx = rctx
+	fake := &fakeLLM{}
+	engine = engineWith(t, gh, store, map[string]*fakeLLM{"primary": fake})
+	if err := engine.Handle(context.Background(), reviewJob(jobs.TypeIncrementalReview)); err != nil {
+		t.Fatalf("handle duplicate: %v", err)
+	}
+	if fake.calls != 0 {
+		t.Fatalf("model called %d times for duplicate head", fake.calls)
+	}
+}
+
+func TestEngineIncrementalForcePushFallback(t *testing.T) {
+	box := testBox(t)
+	rctx := baseContext()
+	rctx.LastReviewedSHA = "1111111111111111111111111111111111111111"
+	rctx.ReviewStatus = "completed"
+	gh := &fakeGitHub{
+		pr:         openPR(),
+		compareErr: &githubapp.APIError{StatusCode: 404, Message: "Not Found", Op: "compare"},
+		files:      []githubapp.PRFile{file("a.go", simplePatch, 1)},
+	}
+	store := &fakeStore{
+		ctx: rctx,
+		models: map[string][]ModelConfig{
+			"free": {modelRow(t, box, "free", "primary", "free-model", 10)},
+		},
+	}
+	engine := engineWith(t, gh, store, map[string]*fakeLLM{"primary": {}})
+	if err := engine.Handle(context.Background(), reviewJob(jobs.TypeIncrementalReview)); err != nil {
+		t.Fatalf("handle: %v", err)
+	}
+	if !strings.Contains(gh.summaryBodies[0], "force-push") {
+		t.Fatalf("fallback note missing: %s", gh.summaryBodies[0])
+	}
+}
+
+func TestEngineSkipsClosedDraftBot(t *testing.T) {
+	for name, pr := range map[string]githubapp.PullRequest{
+		"closed": {Number: 7, State: "closed", HeadSHA: headSHA},
+		"draft":  {Number: 7, State: "open", Draft: true, HeadSHA: headSHA},
+		"bot":    {Number: 7, State: "open", AuthorBot: true, HeadSHA: headSHA},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gh := &fakeGitHub{pr: pr}
+			store := &fakeStore{ctx: baseContext()}
+			engine := engineWith(t, gh, store, nil)
+			if err := engine.Handle(context.Background(), reviewJob(jobs.TypeAutoReview)); err != nil {
+				t.Fatalf("handle: %v", err)
+			}
+			if len(gh.summaryBodies) != 0 || len(store.completed) != 0 {
+				t.Fatal("skipped PR must not comment or count usage")
+			}
+		})
+	}
+}
+
+func TestEngineModelCache(t *testing.T) {
+	box := testBox(t)
+	gh := &fakeGitHub{pr: openPR(), files: []githubapp.PRFile{file("a.go", simplePatch, 1)}}
+	store := &fakeStore{
+		ctx: baseContext(),
+		models: map[string][]ModelConfig{
+			"free": {modelRow(t, box, "free", "primary", "free-model", 10)},
+		},
+	}
+	engine := engineWith(t, gh, store, map[string]*fakeLLM{"primary": {}})
+	engine.ModelCacheTTL = time.Minute
+	for i := 0; i < 2; i++ {
+		// Reset review state so the second run is not a duplicate skip.
+		store.ctx.LastReviewedSHA = ""
+		store.ctx.ReviewStatus = ""
+		if err := engine.Handle(context.Background(), reviewJob(jobs.TypeAutoReview)); err != nil {
+			t.Fatalf("handle %d: %v", i, err)
+		}
+	}
+	if store.loadCalls != 1 {
+		t.Fatalf("LoadModels called %d times, want 1 (cached)", store.loadCalls)
+	}
+}

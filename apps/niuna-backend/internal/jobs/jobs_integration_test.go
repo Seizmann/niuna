@@ -87,7 +87,7 @@ func TestIntegrationEnqueueClaimComplete(t *testing.T) {
 		t.Fatalf("dedupe enqueue: created=%v dup=%v err=%v", created, dup.ID, err)
 	}
 
-	claimed, ok, err := queue.Claim(ctx, "integration-worker")
+	claimed, ok, err := queue.Claim(ctx, "integration-worker", []string{TypeCommand, TypeAutoReview})
 	if err != nil || !ok {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
@@ -123,7 +123,7 @@ func TestIntegrationFailRetriesThenDead(t *testing.T) {
 		t.Fatalf("enqueue: %v", err)
 	}
 
-	claimed, ok, err := queue.Claim(ctx, "integration-worker")
+	claimed, ok, err := queue.Claim(ctx, "integration-worker", []string{TypeCommand, TypeAutoReview})
 	if err != nil || !ok || claimed.ID != job.ID {
 		t.Fatalf("claim: ok=%v err=%v", ok, err)
 	}
@@ -147,7 +147,7 @@ func TestIntegrationFailRetriesThenDead(t *testing.T) {
 		`update public.jobs set run_after = now() where id = $1`, job.ID); err != nil {
 		t.Fatalf("make due: %v", err)
 	}
-	claimed, ok, err = queue.Claim(ctx, "integration-worker")
+	claimed, ok, err = queue.Claim(ctx, "integration-worker", []string{TypeCommand, TypeAutoReview})
 	if err != nil || !ok || claimed.Attempts != 2 {
 		t.Fatalf("second claim: ok=%v attempts=%d err=%v", ok, claimed.Attempts, err)
 	}

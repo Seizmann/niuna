@@ -14,9 +14,10 @@ import (
 type Handler func(ctx context.Context, job Job) error
 
 // Worker polls the queue and dispatches jobs to registered handlers.
-// Real handlers arrive in roadmap steps 4-5; until then the worker is
-// disabled by default (WORKER_ENABLED) and unknown job types fail safely
-// through the normal retry/dead path instead of crashing the process.
+// Only job types with a registered handler are claimed: jobs for later
+// roadmap steps (command before step 6, limit_comment before step 7)
+// stay queued untouched. The worker is disabled by default
+// (WORKER_ENABLED) until the owner enables the review engine.
 type Worker struct {
 	store       Store
 	handlers    map[string]Handler
@@ -100,7 +101,7 @@ func (w *Worker) tryClaim(ctx context.Context, sem chan struct{}, wg *sync.WaitG
 	default:
 		return false
 	}
-	job, ok, err := w.store.Claim(ctx, w.id)
+	job, ok, err := w.store.Claim(ctx, w.id, w.handlerTypes())
 	if err != nil {
 		<-sem
 		if ctx.Err() == nil {
@@ -119,6 +120,17 @@ func (w *Worker) tryClaim(ctx context.Context, sem chan struct{}, wg *sync.WaitG
 		w.process(ctx, job)
 	}()
 	return true
+}
+
+// handlerTypes returns the registered job types in stable order.
+func (w *Worker) handlerTypes() []string {
+	types := make([]string, 0, len(w.handlers))
+	for _, typ := range []string{TypeAutoReview, TypeIncrementalReview, TypeCommand, TypeLimitComment} {
+		if _, ok := w.handlers[typ]; ok {
+			types = append(types, typ)
+		}
+	}
+	return types
 }
 
 func (w *Worker) process(ctx context.Context, job Job) {

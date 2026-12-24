@@ -1,0 +1,379 @@
+package githubapp
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// APIError is a non-2xx GitHub API response. It carries the status code
+// and GitHub's short message only — never tokens or response bodies.
+type APIError struct {
+	StatusCode int
+	Message    string
+	Op         string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("%s: github returned %d: %s", e.Op, e.StatusCode, e.Message)
+}
+
+// IsNotFound reports whether err is a GitHub 404 (repo/PR/comment gone or
+// access revoked — GitHub hides private resources behind 404).
+func IsNotFound(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusNotFound
+}
+
+// IsValidation reports whether err is a GitHub 422 (e.g. an inline review
+// comment whose line is not part of the diff).
+func IsValidation(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity
+}
+
+// IsForbidden reports whether err is a GitHub 403 (access revoked or
+// rate limited; the message distinguishes them).
+func IsForbidden(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden
+}
+
+// PullRequest is the review engine's view of a PR. Title/body are
+// untrusted input, held in memory only, never stored or logged.
+type PullRequest struct {
+	Number    int
+	State     string // "open" or "closed"
+	Draft     bool
+	Merged    bool
+	Title     string
+	Body      string
+	Author    string
+	AuthorBot bool
+	HeadSHA   string
+	HeadRef   string
+	BaseSHA   string
+	BaseRef   string
+}
+
+// PRFile is one changed file with its unified-diff patch (empty for
+// binary files and files GitHub considers too large).
+type PRFile struct {
+	Filename         string
+	PreviousFilename string
+	Status           string // added, modified, removed, renamed, copied, changed, unchanged
+	Additions        int
+	Deletions        int
+	Changes          int
+	Patch            string
+}
+
+// InlineComment is one review comment anchored to a diff line. Side is
+// always RIGHT (the new version) in the review engine.
+type InlineComment struct {
+	Path string
+	Line int
+	Body string
+}
+
+// CheckRun is a created/updated check run.
+type CheckRun struct {
+	ID      int64
+	HTMLURL string
+}
+
+// maxAPIResponseBytes caps GitHub API response reads.
+const maxAPIResponseBytes = 32 << 20
+
+// do performs one installation-authenticated API request and decodes the
+// JSON response into out (when non-nil). Transient failures (network,
+// 429, 5xx) are retried with bounded backoff; other 4xx return at once.
+func (c *Client) do(ctx context.Context, installationID int64, op, method, path string, body any, out any) error {
+	token, err := c.InstallationToken(ctx, installationID)
+	if err != nil {
+		return err
+	}
+	var payload []byte
+	if body != nil {
+		payload, err = json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("%s: marshal request: %w", op, err)
+		}
+	}
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * time.Second):
+			}
+		}
+		status, respBody, err := c.doOnce(ctx, token, method, path, payload)
+		if err != nil {
+			lastErr = fmt.Errorf("%s: %w", op, err)
+			continue
+		}
+		if status >= 200 && status < 300 {
+			if out != nil && len(respBody) > 0 {
+				if err := json.Unmarshal(respBody, out); err != nil {
+					return fmt.Errorf("%s: parse response: %w", op, err)
+				}
+			}
+			return nil
+		}
+		apiErr := &APIError{StatusCode: status, Message: githubErrorMessage(respBody), Op: op}
+		if status == http.StatusTooManyRequests || status >= 500 {
+			lastErr = apiErr
+			continue
+		}
+		return apiErr
+	}
+	return lastErr
+}
+
+func (c *Client) doOnce(ctx context.Context, token, method, path string, payload []byte) (int, []byte, error) {
+	var reader io.Reader
+	if payload != nil {
+		reader = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reader)
+	if err != nil {
+		return 0, nil, fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("User-Agent", c.userAgent)
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes))
+	if err != nil {
+		return 0, nil, fmt.Errorf("read response: %w", err)
+	}
+	return resp.StatusCode, respBody, nil
+}
+
+func repoPath(fullName string) string {
+	owner, repo, _ := strings.Cut(fullName, "/")
+	return "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
+}
+
+// GetPullRequest fetches one PR.
+func (c *Client) GetPullRequest(ctx context.Context, installationID int64, repoFullName string, number int) (PullRequest, error) {
+	var raw struct {
+		Number int    `json:"number"`
+		State  string `json:"state"`
+		Draft  bool   `json:"draft"`
+		Merged bool   `json:"merged"`
+		Title  string `json:"title"`
+		Body   string `json:"body"`
+		User   struct {
+			Login string `json:"login"`
+			Type  string `json:"type"`
+		} `json:"user"`
+		Head struct {
+			SHA string `json:"sha"`
+			Ref string `json:"ref"`
+		} `json:"head"`
+		Base struct {
+			SHA string `json:"sha"`
+			Ref string `json:"ref"`
+		} `json:"base"`
+	}
+	path := fmt.Sprintf("%s/pulls/%d", repoPath(repoFullName), number)
+	if err := c.do(ctx, installationID, "get pull request", http.MethodGet, path, nil, &raw); err != nil {
+		return PullRequest{}, err
+	}
+	return PullRequest{
+		Number: raw.Number, State: raw.State, Draft: raw.Draft, Merged: raw.Merged,
+		Title: raw.Title, Body: raw.Body,
+		Author: raw.User.Login, AuthorBot: raw.User.Type == "Bot",
+		HeadSHA: raw.Head.SHA, HeadRef: raw.Head.Ref,
+		BaseSHA: raw.Base.SHA, BaseRef: raw.Base.Ref,
+	}, nil
+}
+
+type prFileJSON struct {
+	Filename         string `json:"filename"`
+	PreviousFilename string `json:"previous_filename"`
+	Status           string `json:"status"`
+	Additions        int    `json:"additions"`
+	Deletions        int    `json:"deletions"`
+	Changes          int    `json:"changes"`
+	Patch            string `json:"patch"`
+}
+
+func toPRFiles(raw []prFileJSON) []PRFile {
+	files := make([]PRFile, 0, len(raw))
+	for _, f := range raw {
+		files = append(files, PRFile(f))
+	}
+	return files
+}
+
+// maxPRFiles caps pagination. GitHub lists at most 3000 PR files; the
+// review engine's own caps make anything past this partial anyway.
+const maxPRFiles = 1000
+
+// ListPullRequestFiles returns all changed files with patches, following
+// pagination up to maxPRFiles.
+func (c *Client) ListPullRequestFiles(ctx context.Context, installationID int64, repoFullName string, number int) ([]PRFile, error) {
+	var all []PRFile
+	for page := 1; ; page++ {
+		var raw []prFileJSON
+		path := fmt.Sprintf("%s/pulls/%d/files?per_page=100&page=%d",
+			repoPath(repoFullName), number, page)
+		if err := c.do(ctx, installationID, "list pull request files", http.MethodGet, path, nil, &raw); err != nil {
+			return nil, err
+		}
+		all = append(all, toPRFiles(raw)...)
+		if len(raw) < 100 || len(all) >= maxPRFiles {
+			return all, nil
+		}
+	}
+}
+
+// CompareFiles returns files changed between base and head SHAs (the
+// incremental-review diff). A 404 means the base is unknown to GitHub
+// (force-push/rebase); callers fall back to a full review.
+func (c *Client) CompareFiles(ctx context.Context, installationID int64, repoFullName, baseSHA, headSHA string) ([]PRFile, error) {
+	var raw struct {
+		Files []prFileJSON `json:"files"`
+	}
+	path := fmt.Sprintf("%s/compare/%s...%s", repoPath(repoFullName),
+		url.PathEscape(baseSHA), url.PathEscape(headSHA))
+	if err := c.do(ctx, installationID, "compare commits", http.MethodGet, path, nil, &raw); err != nil {
+		return nil, err
+	}
+	return toPRFiles(raw.Files), nil
+}
+
+// GetFileContent returns a file's text content at ref, capped at
+// maxBytes. found=false when the file does not exist (404 is normal for
+// optional rules files). Content is untrusted input, memory only.
+func (c *Client) GetFileContent(ctx context.Context, installationID int64, repoFullName, path, ref string, maxBytes int) (content string, found bool, err error) {
+	var raw struct {
+		Content  string `json:"content"`
+		Encoding string `json:"encoding"`
+		Size     int    `json:"size"`
+	}
+	escaped := strings.ReplaceAll(url.PathEscape(path), "%2F", "/")
+	apiPath := fmt.Sprintf("%s/contents/%s?ref=%s", repoPath(repoFullName),
+		escaped, url.QueryEscape(ref))
+	if err := c.do(ctx, installationID, "get file content", http.MethodGet, apiPath, nil, &raw); err != nil {
+		if IsNotFound(err) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	if raw.Encoding != "base64" {
+		return "", false, nil
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(raw.Content, "\n", ""))
+	if err != nil {
+		return "", false, fmt.Errorf("decode file content: %w", err)
+	}
+	if maxBytes > 0 && len(decoded) > maxBytes {
+		decoded = decoded[:maxBytes]
+	}
+	return string(decoded), true, nil
+}
+
+// CreateIssueComment posts a PR timeline comment (the summary comment)
+// and returns its ID.
+func (c *Client) CreateIssueComment(ctx context.Context, installationID int64, repoFullName string, number int, body string) (int64, error) {
+	var raw struct {
+		ID int64 `json:"id"`
+	}
+	path := fmt.Sprintf("%s/issues/%d/comments", repoPath(repoFullName), number)
+	err := c.do(ctx, installationID, "create summary comment", http.MethodPost, path,
+		map[string]any{"body": body}, &raw)
+	return raw.ID, err
+}
+
+// UpdateIssueComment edits a PR timeline comment in place (summary
+// re-review). A 404 means the comment was deleted; callers recreate it.
+func (c *Client) UpdateIssueComment(ctx context.Context, installationID int64, repoFullName string, commentID int64, body string) error {
+	path := fmt.Sprintf("%s/issues/comments/%d", repoPath(repoFullName), commentID)
+	return c.do(ctx, installationID, "update summary comment", http.MethodPatch, path,
+		map[string]any{"body": body}, nil)
+}
+
+// CreateReview submits one review with inline comments. The event is
+// always COMMENT: the bot never approves and never requests changes
+// (REQUIREMENT.md section 1, DECISION). A 422 means at least one inline
+// comment anchor is outside the diff; callers drop inline comments and
+// keep the summary.
+func (c *Client) CreateReview(ctx context.Context, installationID int64, repoFullName string, number int, commitSHA string, comments []InlineComment) error {
+	type commentJSON struct {
+		Path string `json:"path"`
+		Line int    `json:"line"`
+		Side string `json:"side"`
+		Body string `json:"body"`
+	}
+	payload := map[string]any{
+		"commit_id": commitSHA,
+		"event":     "COMMENT",
+	}
+	if len(comments) > 0 {
+		list := make([]commentJSON, 0, len(comments))
+		for _, comment := range comments {
+			list = append(list, commentJSON{
+				Path: comment.Path, Line: comment.Line, Side: "RIGHT", Body: comment.Body,
+			})
+		}
+		payload["comments"] = list
+	}
+	path := fmt.Sprintf("%s/pulls/%d/reviews", repoPath(repoFullName), number)
+	return c.do(ctx, installationID, "create review", http.MethodPost, path, payload, nil)
+}
+
+// CreateCheckRun starts an in-progress check run named "RexiO Niuna" on
+// the PR head commit.
+func (c *Client) CreateCheckRun(ctx context.Context, installationID int64, repoFullName, headSHA string) (CheckRun, error) {
+	var raw struct {
+		ID      int64  `json:"id"`
+		HTMLURL string `json:"html_url"`
+	}
+	path := repoPath(repoFullName) + "/check-runs"
+	err := c.do(ctx, installationID, "create check run", http.MethodPost, path, map[string]any{
+		"name":       "RexiO Niuna",
+		"head_sha":   headSHA,
+		"status":     "in_progress",
+		"started_at": time.Now().UTC().Format(time.RFC3339),
+	}, &raw)
+	return CheckRun{ID: raw.ID, HTMLURL: raw.HTMLURL}, err
+}
+
+// CompleteCheckRun finishes a check run. Conclusions used by the review
+// engine: "success" for a completed review, "neutral" for skipped,
+// failed, or limit-reached reviews — the bot never blocks a merge
+// (REQUIREMENT.md section 3, DEFAULT).
+func (c *Client) CompleteCheckRun(ctx context.Context, installationID int64, repoFullName string, checkRunID int64, conclusion, title, summary string) error {
+	path := repoPath(repoFullName) + "/check-runs/" + strconv.FormatInt(checkRunID, 10)
+	return c.do(ctx, installationID, "complete check run", http.MethodPatch, path, map[string]any{
+		"status":       "completed",
+		"conclusion":   conclusion,
+		"completed_at": time.Now().UTC().Format(time.RFC3339),
+		"output": map[string]any{
+			"title":   title,
+			"summary": summary,
+		},
+	}, nil)
+}

@@ -1,9 +1,9 @@
 // Command server is the RexiO Niuna backend entry point.
 //
-// Roadmap steps 3-4: config, structured logging, HTTP server with
-// health/readiness endpoints, Postgres pool, job worker skeleton, and
-// the GitHub App webhook receiver with installation tracking. The
-// review engine and product API arrive in later roadmap steps
+// Roadmap steps 3-5: config, structured logging, HTTP server with
+// health/readiness endpoints, Postgres pool, GitHub App webhook receiver
+// with installation tracking, and the review engine worker. Commands,
+// billing, and the product API arrive in later roadmap steps
 // (REQUIREMENT.md section 10).
 package main
 
@@ -24,12 +24,17 @@ import (
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/db"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/githubapp"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/jobs"
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/review"
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/secretbox"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/server"
 )
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
 		os.Exit(runHealthcheck())
+	}
+	if len(os.Args) > 1 && os.Args[1] == "llm-model" {
+		os.Exit(runLLMModel(os.Args[2:]))
 	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "niuna-backend:", err)
@@ -64,32 +69,49 @@ func run() error {
 		logger.Warn("DATABASE_URL not set; /readyz will report not-ready")
 	}
 
-	if cfg.WorkerEnabled {
-		// Config validation guarantees a database when the worker is on.
-		worker := jobs.NewWorker(jobs.NewQueue(pool.Pool), logger, jobs.WorkerOptions{
-			ID:          workerID(),
-			Concurrency: cfg.WorkerConcurrency,
-		})
-		// No handlers yet: they arrive with the webhook receiver and
-		// review engine (roadmap steps 4-5). Unknown job types fail
-		// safely through retry/dead instead of crashing the process.
-		go worker.Run(ctx)
-		logger.Info("job worker started", "concurrency", cfg.WorkerConcurrency)
-	}
-
-	// GitHub App auth client skeleton (step 4): constructed and validated
-	// now so bad credentials fail at startup; product API calls arrive
-	// with the review engine (step 5).
+	// GitHub App client: constructed and validated now so bad
+	// credentials fail at startup. The webhook receiver needs only the
+	// secret; the review engine uses installation tokens.
+	var ghClient *githubapp.Client
 	if cfg.GitHubAppConfigured() {
-		if _, err := githubapp.NewClient(
+		var err error
+		ghClient, err = githubapp.NewClient(
 			cfg.GitHubAppID, cfg.GitHubAppPrivateKey, githubapp.ClientOptions{},
-		); err != nil {
+		)
+		if err != nil {
 			return fmt.Errorf("github app client: %w", err)
 		}
 		logger.Info("github app configured",
 			"app_id", cfg.GitHubAppID, "slug", cfg.GitHubAppSlug)
 	} else {
 		logger.Warn("github app not configured; webhook route reports not-configured")
+	}
+
+	if cfg.WorkerEnabled {
+		// Config validation guarantees database, GitHub App, and the
+		// AUTH_ENCRYPTION_KEY master key when the worker is on. LLM
+		// provider/model config itself lives in llm_models. Only review
+		// job types are registered: command jobs stay queued for step 6.
+		box, err := secretbox.NewBox(cfg.AuthEncryptionKey)
+		if err != nil {
+			return fmt.Errorf("secret box: %w", err)
+		}
+		engine := &review.Engine{
+			GitHub: ghClient,
+			Store:  review.NewDBStore(pool.Pool),
+			Box:    box,
+			Logger: logger,
+		}
+		worker := jobs.NewWorker(jobs.NewQueue(pool.Pool), logger, jobs.WorkerOptions{
+			ID:          workerID(),
+			Concurrency: cfg.WorkerConcurrency,
+		})
+		worker.Register(jobs.TypeAutoReview, engine.Handle)
+		worker.Register(jobs.TypeIncrementalReview, engine.Handle)
+		go worker.Run(ctx)
+		logger.Info("review worker started", "concurrency", cfg.WorkerConcurrency)
+	} else {
+		logger.Info("review worker disabled (WORKER_ENABLED=false); webhook-only mode")
 	}
 	var webhookHandler http.Handler
 	if pool != nil {

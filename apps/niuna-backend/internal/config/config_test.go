@@ -55,6 +55,7 @@ func TestLoadProductionOK(t *testing.T) {
 		"GITHUB_APP_ID":          "12345",
 		"GITHUB_APP_PRIVATE_KEY": strings.ReplaceAll(strings.TrimSpace(testKeyPEM(t)), "\n", `\n`),
 		"GITHUB_WEBHOOK_SECRET":  "test-secret",
+		"AUTH_ENCRYPTION_KEY":    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
 	}))
 	if err != nil {
 		t.Fatalf("load production: %v", err)
@@ -62,6 +63,7 @@ func TestLoadProductionOK(t *testing.T) {
 	if !cfg.IsProduction() || cfg.Port != 18080 || cfg.LogLevel != slog.LevelDebug ||
 		!cfg.WorkerEnabled || cfg.WorkerConcurrency != 4 ||
 		!cfg.GitHubAppConfigured() || !cfg.WebhookConfigured() ||
+		len(cfg.AuthEncryptionKey) != 32 ||
 		!strings.Contains(cfg.GitHubAppPrivateKey, "\n") {
 		t.Fatalf("unexpected config: %+v", cfg)
 	}
@@ -82,6 +84,9 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		"app id no key":  {"GITHUB_APP_ID": "123"},
 		"bad slug":       {"GITHUB_APP_SLUG": "Not A Slug"},
 		"bad key":        {"GITHUB_APP_ID": "123", "GITHUB_APP_PRIVATE_KEY": "nope"},
+		"bad master key": {"AUTH_ENCRYPTION_KEY": "too-short"},
+		"worker no key":  {"WORKER_ENABLED": "true", "DATABASE_URL": "postgres://u:p@localhost:5432/db"},
+		"worker no app":  {"WORKER_ENABLED": "true", "DATABASE_URL": "postgres://u:p@localhost:5432/db", "AUTH_ENCRYPTION_KEY": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="},
 	}
 	for name, env := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -130,5 +135,23 @@ func TestLoadErrorNeverEchoesPrivateKey(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "super-secret-key-material") {
 		t.Fatalf("error leaked key material: %v", err)
+	}
+}
+
+// Webhook-only mode: production server starts without AUTH_ENCRYPTION_KEY as long
+// as the worker stays off.
+func TestLoadProductionWebhookOnlyWithoutLLM(t *testing.T) {
+	cfg, err := loadFrom(envGetter(map[string]string{
+		"APP_ENV":                "production",
+		"DATABASE_URL":           "postgres://u:p@localhost:5432/db",
+		"GITHUB_APP_ID":          "12345",
+		"GITHUB_APP_PRIVATE_KEY": strings.ReplaceAll(strings.TrimSpace(testKeyPEM(t)), "\n", `\n`),
+		"GITHUB_WEBHOOK_SECRET":  "test-secret",
+	}))
+	if err != nil {
+		t.Fatalf("webhook-only production load: %v", err)
+	}
+	if len(cfg.AuthEncryptionKey) != 0 || cfg.WorkerEnabled {
+		t.Fatalf("expected no master key and worker off: %+v", cfg)
 	}
 }

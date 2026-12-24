@@ -32,9 +32,11 @@ Markers used in this document:
   kept (which PR was reviewed, when, usage counts, plan state).
 - **DECISION** Launch order: beta on Sijan's own repositories first,
   then public launch.
-- **OPEN** Bot avatar/logo and visual identity.
-- **OPEN** Verify that the name "RexiO Niuna" is available on GitHub
-  at registration time. If it is taken, Sijan chooses the fallback.
+- **DECISION** Bot avatar/logo: B2 Solid Bubble, chosen by Sijan
+  2026-12-24, uploaded at registration.
+- **DECISION** The name "RexiO Niuna" was available; the App is
+  registered under SpritexAI (slug `rexio-niuna`, ID 6379903),
+  verified live 2026-12-24.
 
 ### Non-goals for v1
 
@@ -98,8 +100,13 @@ Markers used in this document:
 
 - **DECISION** Registered under the SpritexAI organization; the code
   repository lives under Seizmann (see section 8).
-- **DECISION** Permissions are minimal plus Checks:
+- **DECISION** Permissions are minimal plus Checks and Issues
+  (registered and verified live 2026-12-24, App ID 6379903):
   - Contents: read
+  - Issues: read and write — required because subscribing to
+    `issue_comment` needs at least Issues read, and PR timeline
+    (summary) comments need Issues write together with Pull requests
+    write. Decided by Sijan at registration time, 2026-12-24.
   - Pull requests: read and write
   - Checks: write
   - Metadata: read
@@ -225,10 +232,16 @@ Markers used in this document:
 - **DECISION** Database: Supabase Postgres.
 - **DECISION** Model strategy: a cheap model for the free plan, a
   stronger model for the paid plan.
-- **DECISION** Models are config-driven: the free/paid model choice
-  can be changed via configuration without code changes.
-- **OPEN** Specific models and provider, and the monthly LLM budget
-  ceiling.
+- **DECISION** (Sijan, 2026-12-24) The provider is his own custom
+  OpenAI-compatible provider. Provider/model configuration is
+  **database-based** (the `llm_models` table), not env-based, so the
+  admin panel can change it without a redeploy. Both tiers support
+  **multiple models in a priority list**: if one fails, the engine
+  tries the next. API keys are stored only as AES-256-GCM ciphertext;
+  the master key (`AUTH_ENCRYPTION_KEY`) is the only LLM-related env
+  secret. Until the admin panel exists (step 9), models are inserted
+  with the `server llm-model` CLI.
+- **OPEN** Monthly LLM budget ceiling.
 - **DEFAULT** Webhooks are acknowledged immediately and reviews run
   as asynchronous jobs from a Postgres-backed job table; no Redis in
   v1.
@@ -282,7 +295,7 @@ Markers used in this document:
 
 ## 9. Security and privacy
 
-- **DECISION** Minimal GitHub App permissions plus Checks (section 3).
+- **DECISION** Minimal GitHub App permissions plus Checks and Issues (section 3).
 - **DEFAULT** Short-lived installation tokens only; no personal
   access tokens anywhere in the system.
 - **DEFAULT** Fork PR code is never executed. The bot reads diffs; it
@@ -337,7 +350,8 @@ Order is a **DEFAULT** proposal; Sijan approves the final order.
 ## 12. Open decisions
 
 1. Payment provider: Paddle vs Polar (deferred by Sijan).
-2. Specific free/paid models and provider; monthly LLM budget.
+2. Monthly LLM budget ceiling. (Provider/models decided 2026-12-24:
+   custom OpenAI-compatible provider, database-based config.)
 3. Who implements the code (deferred by Sijan).
 4. GitHub name availability for "RexiO Niuna", and fallback if taken.
 5. Bot avatar/logo and visual identity.

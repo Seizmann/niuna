@@ -100,6 +100,7 @@ only. Every review — automatic, incremental, or command — counts as
   | Permission | Access |
   | --- | --- |
   | Contents | Read |
+  | Issues | Read and write |
   | Pull requests | Read and write |
   | Checks | Write |
   | Metadata | Read |
@@ -132,7 +133,7 @@ assets/
 | Backend API | Go | `niuna-api.rexio.pro` (maintainer's home server) |
 | Admin panel | React + Vite SPA | `niuna-admin.rexio.pro` (Vercel) |
 | Database | Supabase Postgres | Metadata only |
-| Models | Config-driven | Economical model for free, stronger for paid |
+| Models | Database-configured | Priority-ordered models per tier with fallback; economical for free, stronger for paid |
 
 Sign-in is GitHub-only. The GitHub App is registered under the
 [SpritexAI](https://github.com/SpritexAI) organization; this code repository
@@ -177,7 +178,7 @@ Each step lands as its own branch and pull request with human review.
 - [x] **2. Database schema** and migrations (Supabase Postgres)
 - [x] **3. Backend foundation** — Go server, health check, config, jobs,
   deployment
-- [ ] **4. GitHub App** registration, webhook receiver, installation
+- [x] **4. GitHub App** registration, webhook receiver, installation
   tracking
 - [ ] **5. Review engine** — diff + rules context, summary and inline
   comments, incremental re-review, check runs

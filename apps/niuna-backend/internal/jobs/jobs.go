@@ -12,14 +12,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Job types, matching the check constraint on jobs.type. Real handlers
-// arrive with the webhook receiver and review engine (roadmap steps 4-5).
+// Job types, matching the check constraint on jobs.type. Review handlers
+// arrive in step 5; command/limit handlers in steps 6-7.
 const (
 	TypeAutoReview        = "auto_review"
 	TypeIncrementalReview = "incremental_review"
@@ -108,7 +109,11 @@ func Backoff(attempts int) time.Duration {
 // faked in worker tests.
 type Store interface {
 	Enqueue(ctx context.Context, params EnqueueParams) (job Job, created bool, err error)
-	Claim(ctx context.Context, workerID string) (job Job, ok bool, err error)
+	// Claim takes the oldest due queued job whose type is in types.
+	// Types without a registered handler are never claimed, so jobs for
+	// later roadmap steps (e.g. command jobs before step 6) stay queued
+	// untouched instead of being burned through retry/dead.
+	Claim(ctx context.Context, workerID string, types []string) (job Job, ok bool, err error)
 	Complete(ctx context.Context, jobID, workerID string) error
 	Fail(ctx context.Context, job Job, workerID string, cause error) error
 	RequeueStale(ctx context.Context, olderThan time.Duration) (int64, error)
@@ -189,10 +194,25 @@ func (q *Queue) Enqueue(ctx context.Context, params EnqueueParams) (Job, bool, e
 	return job, true, nil
 }
 
-// Claim atomically takes the oldest due queued job for workerID using
-// FOR UPDATE SKIP LOCKED, so concurrent workers never claim the same job.
-// ok=false means no job was due.
-func (q *Queue) Claim(ctx context.Context, workerID string) (Job, bool, error) {
+// Claim atomically takes the oldest due queued job of one of types for
+// workerID using FOR UPDATE SKIP LOCKED, so concurrent workers never
+// claim the same job. ok=false means no job of those types was due. The
+// type list is expanded into placeholders (not an array parameter) so it
+// works under pgx's simple query protocol on the transaction pooler.
+func (q *Queue) Claim(ctx context.Context, workerID string, types []string) (Job, bool, error) {
+	if len(types) == 0 {
+		return Job{}, false, nil
+	}
+	placeholders := make([]string, len(types))
+	args := make([]any, 0, len(types)+1)
+	args = append(args, workerID)
+	for i, typ := range types {
+		if !ValidType(typ) {
+			return Job{}, false, fmt.Errorf("unknown job type %q", typ)
+		}
+		placeholders[i] = fmt.Sprintf("$%d", i+2)
+		args = append(args, typ)
+	}
 	row := q.pool.QueryRow(ctx, `
 		update public.jobs
 		set status = 'running', locked_at = now(), locked_by = $1,
@@ -200,11 +220,12 @@ func (q *Queue) Claim(ctx context.Context, workerID string) (Job, bool, error) {
 		where id = (
 			select id from public.jobs
 			where status = 'queued' and run_after <= now()
+			  and type in (`+strings.Join(placeholders, ", ")+`)
 			order by run_after, created_at
 			for update skip locked
 			limit 1
 		)
-		returning `+jobColumns, workerID)
+		returning `+jobColumns, args...)
 	job, err := scanJob(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Job{}, false, nil

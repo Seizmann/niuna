@@ -14,6 +14,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/secretbox"
 )
 
 // Config is the validated backend configuration.
@@ -30,9 +32,10 @@ type Config struct {
 	DatabaseMaxConns int32
 	// LogLevel is the structured-logging level.
 	LogLevel slog.Level
-	// WorkerEnabled starts the background job worker. It stays off until
-	// real job handlers land (roadmap steps 4-5), so queued jobs are not
-	// burned by a worker with no handlers.
+	// WorkerEnabled starts the background job worker (review engine,
+	// roadmap step 5). It requires the database, GitHub App credentials,
+	// and LLM configuration; the server without the worker still starts
+	// for webhook-only mode.
 	WorkerEnabled bool
 	// WorkerConcurrency is how many jobs the worker runs at once.
 	WorkerConcurrency int
@@ -45,6 +48,11 @@ type Config struct {
 	GitHubWebhookSecret string
 	// GitHubAppSlug is the app slug used for @mentions (rexio-niuna).
 	GitHubAppSlug string
+	// AuthEncryptionKey is the decoded 32-byte master key that encrypts
+	// LLM provider API keys at rest in the llm_models table. It is the
+	// only LLM-related env secret: provider/model config itself lives in
+	// the database (admin-panel managed, step 9). Secret: never logged.
+	AuthEncryptionKey []byte
 }
 
 // GitHubAppConfigured reports whether app auth credentials are present.
@@ -170,6 +178,29 @@ func loadFrom(getenv func(string) string) (Config, error) {
 		}
 		cfg.GitHubAppSlug = v
 	}
+	// LLM provider/model configuration is database-based (llm_models
+	// table, DECISION 2026-12-24) so the admin panel can change it
+	// without a redeploy. The only LLM-related env secret is the master
+	// key encrypting stored API keys. Webhook-only mode starts without
+	// it; the worker requires it.
+	if v := strings.TrimSpace(getenv("AUTH_ENCRYPTION_KEY")); v != "" {
+		key, err := secretbox.ParseMasterKey(v)
+		if err != nil {
+			return Config{}, err
+		}
+		cfg.AuthEncryptionKey = key
+	}
+	if cfg.WorkerEnabled {
+		if !cfg.GitHubAppConfigured() {
+			return Config{}, fmt.Errorf(
+				"WORKER_ENABLED=true requires GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY (review engine calls the GitHub API)")
+		}
+		if len(cfg.AuthEncryptionKey) == 0 {
+			return Config{}, fmt.Errorf(
+				"WORKER_ENABLED=true requires AUTH_ENCRYPTION_KEY (decrypts LLM API keys stored in the database; generate with: openssl rand -base64 32)")
+		}
+	}
+
 	if cfg.IsProduction() {
 		// Production serves real webhooks: unverifiable deliveries and
 		// missing app auth are startup errors, not runtime surprises.
