@@ -19,6 +19,10 @@ type SummaryInput struct {
 	HeadSHA            string
 	Plan               string
 	InlinePosted       bool
+	// DeliveryID is set for command reviews only: the summary carries
+	// a hidden delivery marker so a retry after a partial failure can
+	// finalize usage without rerunning the review.
+	DeliveryID string
 }
 
 // RenderSummary renders the single summary comment. It discloses partial
@@ -30,6 +34,10 @@ func RenderSummary(input SummaryInput) string {
 	critical, warning, suggestion := SeverityCounts(input.Result.Findings)
 
 	var b strings.Builder
+	if input.DeliveryID != "" {
+		b.WriteString(reviewDeliveryMarker(input.DeliveryID, input.HeadSHA))
+		b.WriteString("\n")
+	}
 	if bn {
 		b.WriteString("## 🐾 RexiO Niuna review\n\n")
 	} else {

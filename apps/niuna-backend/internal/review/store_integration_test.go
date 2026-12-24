@@ -144,23 +144,63 @@ func TestIntegrationReviewStoreAndModels(t *testing.T) {
 		t.Fatalf("usage count=%d model=%q, want 1 / model--primary", usageCount, modelName)
 	}
 
-	// Command usage: idempotent on delivery ID, kind recorded.
+	// Command usage claim/finalize: pending is not counted, finalize
+	// counts exactly once, and a completed delivery stays completed.
 	commandDelivery := fmt.Sprintf("command-delivery-%d", unique)
+	status, err := store.ClaimUsage(ctx, rctx, 7, "command_summary", commandDelivery)
+	if err != nil || status != UsagePending {
+		t.Fatalf("claim command usage = %q, %v", status, err)
+	}
+	if status, err := store.UsageStatus(ctx, commandDelivery); err != nil || status != UsagePending {
+		t.Fatalf("pending usage status = %q, %v", status, err)
+	}
+	var pendingCount int
+	if err := pool.QueryRow(ctx, `
+		select count(*) from public.usage_events
+		where installation_id = $1 and kind = 'command_summary'
+		  and status = 'completed'`,
+		installationID).Scan(&pendingCount); err != nil {
+		t.Fatalf("count completed command usage while pending: %v", err)
+	}
+	if pendingCount != 0 {
+		t.Fatalf("pending command usage counted %d times, want 0", pendingCount)
+	}
 	for i := 0; i < 2; i++ {
-		if err := store.RecordUsage(ctx, rctx, 7,
+		if err := store.FinalizeUsage(ctx, rctx, 7,
 			"command_summary", commandDelivery, "model--primary"); err != nil {
-			t.Fatalf("record command usage %d: %v", i, err)
+			t.Fatalf("finalize command usage %d: %v", i, err)
 		}
+	}
+	if status, err := store.ClaimUsage(ctx, rctx, 7, "command_summary", commandDelivery); err != nil || status != UsageCompleted {
+		t.Fatalf("claim completed delivery = %q, %v", status, err)
+	}
+	// Releasing must never delete a completed row.
+	if err := store.ReleaseUsageClaim(ctx, commandDelivery); err != nil {
+		t.Fatalf("release completed claim: %v", err)
 	}
 	var commandUsage int
 	if err := pool.QueryRow(ctx, `
 		select count(*) from public.usage_events
-		where installation_id = $1 and kind = 'command_summary'`,
+		where installation_id = $1 and kind = 'command_summary'
+		  and status = 'completed' and completed_at is not null`,
 		installationID).Scan(&commandUsage); err != nil {
 		t.Fatalf("count command usage: %v", err)
 	}
 	if commandUsage != 1 {
 		t.Fatalf("command usage count=%d, want 1 (delivery dedupe)", commandUsage)
+	}
+
+	// Releasing a pending claim removes it so a failed/skipped command
+	// never counts and can be claimed again by a later delivery retry.
+	releasedDelivery := fmt.Sprintf("command-released-%d", unique)
+	if _, err := store.ClaimUsage(ctx, rctx, 7, "command_explain", releasedDelivery); err != nil {
+		t.Fatalf("claim released delivery: %v", err)
+	}
+	if err := store.ReleaseUsageClaim(ctx, releasedDelivery); err != nil {
+		t.Fatalf("release pending claim: %v", err)
+	}
+	if status, err := store.UsageStatus(ctx, releasedDelivery); err != nil || status != "" {
+		t.Fatalf("released usage status = %q, %v", status, err)
 	}
 
 	rctx, err = store.LoadContext(ctx, installationGitHubID, repoGitHubID, 7)

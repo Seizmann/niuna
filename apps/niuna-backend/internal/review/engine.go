@@ -85,6 +85,9 @@ var shaPattern = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
 type reviewOptions struct {
 	forceFull bool
 	usageKind string
+	// command marks a review-command run whose delivery ID was
+	// claimed as pending usage before execution.
+	command bool
 }
 
 // Handle processes one auto/incremental review job.
@@ -115,6 +118,9 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		payload.GitHubInstallationID, payload.GitHubRepositoryID, payload.PRNumber)
 	if errors.Is(err, ErrUnknownContext) {
 		log.Warn("review skipped: installation or repository not tracked")
+		if opts.command {
+			e.releaseCommandClaim(ctx, payload.DeliveryID)
+		}
 		return nil
 	}
 	if err != nil {
@@ -124,6 +130,9 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		!rctx.RepoActive || !rctx.RepoEnabled {
 		log.Info("review skipped: installation or repository inactive",
 			"installation_status", rctx.InstallationStatus)
+		if opts.command {
+			e.releaseCommandClaim(ctx, payload.DeliveryID)
+		}
 		return nil
 	}
 	repo := rctx.RepoFullName
@@ -136,6 +145,9 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 	if err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("review skipped: pull request not accessible", "error", err)
+			if opts.command {
+				e.releaseCommandClaim(ctx, payload.DeliveryID)
+			}
 			return nil
 		}
 		return err
@@ -148,7 +160,40 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		if shaPattern.MatchString(pr.HeadSHA) {
 			_ = e.Store.MarkSkipped(ctx, rctx, payload.PRNumber, pr.HeadSHA)
 		}
+		if opts.command {
+			e.releaseCommandClaim(ctx, payload.DeliveryID)
+		}
 		return nil
+	}
+
+	// Command partial-failure recovery: the summary for this delivery
+	// is already posted but MarkCompleted (review state + usage
+	// finalize) failed. Finalize only — never force a second review,
+	// duplicate inline comments, or count usage twice.
+	if opts.command {
+		existing, found, err := e.findDeliveryComment(ctx, installationID, repo,
+			payload.PRNumber, payload.DeliveryID)
+		if err != nil {
+			if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
+				log.Warn("review skipped: comments not accessible", "error", err)
+				e.releaseCommandClaim(ctx, payload.DeliveryID)
+				return nil
+			}
+			return err
+		}
+		if found {
+			headSHA, ok := parseReviewDeliveryMarker(existing.Body, payload.DeliveryID)
+			if !ok {
+				headSHA = pr.HeadSHA
+			}
+			if err := e.Store.MarkCompleted(ctx, rctx, payload.PRNumber, headSHA,
+				existing.ID, opts.usageKind, payload.DeliveryID, ""); err != nil {
+				return err
+			}
+			log.Info("review command completed: finalized previously posted summary",
+				"head_sha", headSHA)
+			return nil
+		}
 	}
 	// Idempotency: this exact head was already reviewed (duplicate
 	// delivery, redelivery, or a synchronize that changed nothing).
@@ -180,6 +225,9 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 	if err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("review skipped: diff not accessible", "error", err)
+			if opts.command {
+				e.releaseCommandClaim(ctx, payload.DeliveryID)
+			}
 			return nil
 		}
 		return err
@@ -234,17 +282,24 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		}
 	}
 
-	summary := RenderSummary(SummaryInput{
+	summaryInput := SummaryInput{
 		Language: rctx.Language, Result: result, Diff: diff,
 		Incremental: incremental, FallbackFullReview: fallback,
 		HeadSHA: pr.HeadSHA, Plan: rctx.Plan,
 		InlinePosted: inlinePosted,
-	})
+	}
+	if opts.command {
+		summaryInput.DeliveryID = payload.DeliveryID
+	}
+	summary := RenderSummary(summaryInput)
 	commentID, err := e.upsertSummary(ctx, installationID, repo, payload.PRNumber,
 		rctx.SummaryCommentID, summary)
 	if err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("summary comment not postable; skipping", "error", err)
+			if opts.command {
+				e.releaseCommandClaim(ctx, payload.DeliveryID)
+			}
 			_ = e.Store.MarkSkipped(ctx, rctx, payload.PRNumber, pr.HeadSHA)
 			e.completeCheck(ctx, log, installationID, repo, checkRun, "neutral",
 				"Review skipped", "Niuna could not comment on this pull request.")

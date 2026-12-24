@@ -88,17 +88,32 @@ func TestCommandSummaryByAuthor(t *testing.T) {
 		t.Fatalf("PR author must not need collaborator check: %v", gh.permissionFor)
 	}
 
-	// Repeat command edits the marker comment in place; a duplicate
-	// delivery reuses the same delivery ID so DB usage dedupes.
+	// Same delivery again (job-ack failure retry): completed usage
+	// makes it a no-op — no model call, no comment mutation, no
+	// second usage event.
 	if err := engine.HandleCommand(context.Background(), job); err != nil {
-		t.Fatalf("handle repeat: %v", err)
+		t.Fatalf("handle duplicate delivery: %v", err)
+	}
+	if fake.calls != 1 || len(gh.createdBodies) != 1 || len(gh.updatedIDs) != 0 {
+		t.Fatalf("duplicate delivery must skip: calls=%d created=%d updated=%v",
+			fake.calls, len(gh.createdBodies), gh.updatedIDs)
+	}
+	if len(store.usage) != 1 {
+		t.Fatalf("duplicate delivery usage = %v, want exactly 1", store.usage)
+	}
+
+	// A new delivery of the same command edits the marker comment in
+	// place and counts as a new command.
+	job2 := commandJob(CommandSummary, "sijan", "issue_comment", "delivery-s2")
+	if err := engine.HandleCommand(context.Background(), job2); err != nil {
+		t.Fatalf("handle repeat command: %v", err)
 	}
 	if len(gh.createdBodies) != 1 || len(gh.updatedIDs) != 1 {
 		t.Fatalf("repeat must edit in place: created=%d updated=%v",
 			len(gh.createdBodies), gh.updatedIDs)
 	}
-	if len(store.usage) != 2 || store.usage[1] != store.usage[0] {
-		t.Fatalf("duplicate delivery usage key must be identical: %v", store.usage)
+	if len(store.usage) != 2 {
+		t.Fatalf("repeat command usage = %v, want 2", store.usage)
 	}
 }
 
@@ -364,6 +379,170 @@ func TestCommandBanglaSummary(t *testing.T) {
 	}
 	if !strings.Contains(fake.messages[0].Content, "Bangla") {
 		t.Fatal("prompt must request Bangla")
+	}
+}
+
+func TestCommandDescribeFinalizeFailureRetryDoesNotRepeatWork(t *testing.T) {
+	gh := &fakeGitHub{triggerComment: githubapp.Comment{
+		Author: "sijan", Body: "@rexio-niuna summary",
+	}}
+	store := &fakeStore{finalizeErrOnce: errors.New("db unavailable")}
+	fake := &fakeLLM{responses: []string{
+		`{"body":"Adds a cache layer.","bullets":[]}`,
+	}}
+	engine := commandSetup(t, gh, store, map[string]*fakeLLM{"primary": fake})
+	job := commandJob(CommandSummary, "sijan", "issue_comment", "delivery-fin1")
+	if err := engine.HandleCommand(context.Background(), job); err == nil {
+		t.Fatal("finalize failure must return an error for job retry")
+	}
+	if fake.calls != 1 || len(gh.createdBodies) != 1 || len(store.usage) != 0 {
+		t.Fatalf("after finalize failure calls=%d created=%d usage=%v",
+			fake.calls, len(gh.createdBodies), store.usage)
+	}
+	// Retry finds the delivery marker and only finalizes usage.
+	if err := engine.HandleCommand(context.Background(), job); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if fake.calls != 1 || len(gh.createdBodies) != 1 || len(gh.updatedIDs) != 0 {
+		t.Fatalf("retry repeated work: calls=%d created=%d updated=%v",
+			fake.calls, len(gh.createdBodies), gh.updatedIDs)
+	}
+	if len(store.usage) != 1 {
+		t.Fatalf("usage after retry = %v, want exactly 1", store.usage)
+	}
+}
+
+func TestCommandDescribeModelFailureThenRetryCountsOnce(t *testing.T) {
+	gh := &fakeGitHub{triggerComment: githubapp.Comment{
+		Author: "sijan", Body: "@rexio-niuna explain",
+	}}
+	store := &fakeStore{}
+	fake := &fakeLLM{err: errors.New("provider down")}
+	engine := commandSetup(t, gh, store, map[string]*fakeLLM{"primary": fake})
+	job := commandJob(CommandExplain, "sijan", "issue_comment", "delivery-mf1")
+	if err := engine.HandleCommand(context.Background(), job); err == nil {
+		t.Fatal("model failure must return an error for job retry")
+	}
+	if len(gh.createdBodies) != 0 || len(store.usage) != 0 {
+		t.Fatalf("failed command must not post or count: created=%v usage=%v",
+			gh.createdBodies, store.usage)
+	}
+	fake.err = nil
+	fake.responses = []string{`{"body":"Explained.","bullets":[]}`}
+	if err := engine.HandleCommand(context.Background(), job); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if len(gh.createdBodies) != 1 || len(store.usage) != 1 {
+		t.Fatalf("after retry created=%d usage=%v, want 1/1",
+			len(gh.createdBodies), store.usage)
+	}
+}
+
+func TestCommandReviewMarkCompletedFailureRetryDoesNotRerun(t *testing.T) {
+	box := testBox(t)
+	rctx := baseContext()
+	rctx.SummaryCommentID = 4242
+	gh := &fakeGitHub{
+		triggerComment: githubapp.Comment{Author: "sijan", Body: "@rexio-niuna review"},
+		files:          []githubapp.PRFile{file("src/main.go", "@@ -1,3 +1,3 @@\n a\n+b\n c", 1)},
+		existing: []githubapp.Comment{
+			{ID: 4242, Body: "old summary", Author: "rexio-niuna[bot]", AuthorBot: true},
+		},
+	}
+	store := &fakeStore{
+		ctx:                  rctx,
+		markCompletedErrOnce: errors.New("db unavailable"),
+		models: map[string][]ModelConfig{
+			"free": {modelRow(t, box, "free", "primary", "free-model", 10)},
+		},
+	}
+	fake := &fakeLLM{responses: []string{
+		`{"summary":"Fresh look.","findings":[{"path":"src/main.go","line":2,"severity":"warning","title":"Race","body":"Guard it."}]}`,
+	}}
+	engine := commandSetup(t, gh, store, map[string]*fakeLLM{"primary": fake})
+	job := commandJob(CommandReview, "sijan", "issue_comment", "delivery-rc1")
+	if err := engine.HandleCommand(context.Background(), job); err == nil {
+		t.Fatal("MarkCompleted failure must return an error for job retry")
+	}
+	if fake.calls != 1 || gh.inlineCount != 1 || len(store.usage) != 0 {
+		t.Fatalf("after failure calls=%d inline=%d usage=%v",
+			fake.calls, gh.inlineCount, store.usage)
+	}
+	updated := len(gh.updatedIDs)
+	// Retry finalizes from the summary delivery marker only.
+	if err := engine.HandleCommand(context.Background(), job); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if fake.calls != 1 || gh.inlineCount != 1 || len(gh.updatedIDs) != updated {
+		t.Fatalf("retry reran review: calls=%d inline=%d updated=%v",
+			fake.calls, gh.inlineCount, gh.updatedIDs)
+	}
+	if len(store.usage) != 1 || len(store.completed) != 1 {
+		t.Fatalf("usage=%v completed=%v, want exactly 1 each",
+			store.usage, store.completed)
+	}
+	// A further duplicate delivery is a completed no-op.
+	if err := engine.HandleCommand(context.Background(), job); err != nil {
+		t.Fatalf("duplicate delivery: %v", err)
+	}
+	if fake.calls != 1 || len(store.usage) != 1 {
+		t.Fatalf("duplicate delivery reran: calls=%d usage=%v", fake.calls, store.usage)
+	}
+}
+
+func TestCommandCompletedDeliverySkipsBeforeGitHub(t *testing.T) {
+	gh := &fakeGitHub{
+		prErr:          errors.New("github must not be called"),
+		triggerComment: githubapp.Comment{Author: "sijan", Body: "@rexio-niuna summary"},
+	}
+	store := &fakeStore{usageStatus: map[string]string{
+		"delivery-done": UsageCompleted,
+	}}
+	engine := commandSetup(t, gh, store, nil)
+	if err := engine.HandleCommand(context.Background(),
+		commandJob(CommandSummary, "sijan", "issue_comment", "delivery-done")); err != nil {
+		t.Fatalf("completed delivery must skip cleanly: %v", err)
+	}
+	if len(gh.createdBodies) != 0 || len(store.usage) != 0 {
+		t.Fatalf("completed delivery had side effects: created=%v usage=%v",
+			gh.createdBodies, store.usage)
+	}
+}
+
+func TestCommandHelpAndStatusRetryDoNotSpam(t *testing.T) {
+	gh := &fakeGitHub{triggerComment: githubapp.Comment{
+		Author: "sijan", Body: "@rexio-niuna fix it",
+	}}
+	store := &fakeStore{}
+	engine := commandSetup(t, gh, store, nil)
+	job := commandJob(CommandUnknown, "sijan", "issue_comment", "delivery-h1")
+	for i := 0; i < 2; i++ {
+		if err := engine.HandleCommand(context.Background(), job); err != nil {
+			t.Fatalf("help %d: %v", i, err)
+		}
+	}
+	if len(gh.createdBodies) != 1 || len(gh.updatedIDs) != 0 || len(store.usage) != 0 {
+		t.Fatalf("help retry spammed: created=%d updated=%v usage=%v",
+			len(gh.createdBodies), gh.updatedIDs, store.usage)
+	}
+
+	closed := openPR()
+	closed.State = "closed"
+	gh = &fakeGitHub{
+		pr:             closed,
+		triggerComment: githubapp.Comment{Author: "sijan", Body: "@rexio-niuna summary"},
+	}
+	store = &fakeStore{}
+	engine = commandSetup(t, gh, store, nil)
+	job = commandJob(CommandSummary, "sijan", "issue_comment", "delivery-st1")
+	for i := 0; i < 2; i++ {
+		if err := engine.HandleCommand(context.Background(), job); err != nil {
+			t.Fatalf("status %d: %v", i, err)
+		}
+	}
+	if len(gh.createdBodies) != 1 || len(gh.updatedIDs) != 0 || len(store.usage) != 0 {
+		t.Fatalf("status retry spammed: created=%d updated=%v usage=%v",
+			len(gh.createdBodies), gh.updatedIDs, store.usage)
 	}
 }
 

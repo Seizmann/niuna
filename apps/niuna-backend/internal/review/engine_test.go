@@ -120,10 +120,16 @@ type fakeStore struct {
 	models    map[string][]ModelConfig
 	completed []string // model names
 	usageKind string
-	usage     []string // "kind:delivery:model"
+	usage     []string // finalized only: "kind:delivery:model"
 	skipped   bool
 	failed    bool
 	loadCalls int
+	// usage claim state by delivery ID, mirroring usage_events.status.
+	usageStatus map[string]string
+	usageModel  map[string]string
+	// one-shot failure injection for partial-failure retry tests.
+	finalizeErrOnce      error
+	markCompletedErrOnce error
 }
 
 func (f *fakeStore) LoadContext(context.Context, int64, int64, int) (Context, error) {
@@ -134,14 +140,73 @@ func (f *fakeStore) LoadModels(_ context.Context, tier string) ([]ModelConfig, e
 	return f.models[tier], nil
 }
 func (f *fakeStore) MarkRunning(context.Context, Context, int, string) error { return nil }
-func (f *fakeStore) MarkCompleted(_ context.Context, _ Context, _ int, _ string, _ int64, usageKind, _, modelName string) error {
-	f.completed = append(f.completed, modelName)
-	f.usageKind = usageKind
-	return nil
+func (f *fakeStore) ensureUsageMaps() {
+	if f.usageStatus == nil {
+		f.usageStatus = map[string]string{}
+	}
+	if f.usageModel == nil {
+		f.usageModel = map[string]string{}
+	}
 }
-func (f *fakeStore) RecordUsage(_ context.Context, _ Context, _ int, usageKind, deliveryID, modelName string) error {
+
+func (f *fakeStore) finalizeUsage(usageKind, deliveryID, modelName string) {
+	f.ensureUsageMaps()
+	if f.usageStatus[deliveryID] == UsageCompleted {
+		return
+	}
+	if modelName == "" {
+		modelName = f.usageModel[deliveryID]
+	}
+	f.usageStatus[deliveryID] = UsageCompleted
+	f.usageModel[deliveryID] = modelName
 	f.usage = append(f.usage, usageKind+":"+deliveryID+":"+modelName)
 	f.usageKind = usageKind
+}
+
+func (f *fakeStore) MarkCompleted(_ context.Context, _ Context, _ int, _ string, _ int64, usageKind, deliveryID, modelName string) error {
+	if f.markCompletedErrOnce != nil {
+		err := f.markCompletedErrOnce
+		f.markCompletedErrOnce = nil
+		return err
+	}
+	f.ensureUsageMaps()
+	already := f.usageStatus[deliveryID] == UsageCompleted
+	f.finalizeUsage(usageKind, deliveryID, modelName)
+	if !already {
+		if modelName == "" {
+			modelName = f.usageModel[deliveryID]
+		}
+		f.completed = append(f.completed, modelName)
+	}
+	return nil
+}
+func (f *fakeStore) UsageStatus(_ context.Context, deliveryID string) (string, error) {
+	f.ensureUsageMaps()
+	return f.usageStatus[deliveryID], nil
+}
+func (f *fakeStore) ClaimUsage(_ context.Context, _ Context, _ int, _ string, deliveryID string) (string, error) {
+	f.ensureUsageMaps()
+	if status, ok := f.usageStatus[deliveryID]; ok {
+		return status, nil
+	}
+	f.usageStatus[deliveryID] = UsagePending
+	return UsagePending, nil
+}
+func (f *fakeStore) ReleaseUsageClaim(_ context.Context, deliveryID string) error {
+	f.ensureUsageMaps()
+	if f.usageStatus[deliveryID] == UsagePending {
+		delete(f.usageStatus, deliveryID)
+		delete(f.usageModel, deliveryID)
+	}
+	return nil
+}
+func (f *fakeStore) FinalizeUsage(_ context.Context, _ Context, _ int, usageKind, deliveryID, modelName string) error {
+	if f.finalizeErrOnce != nil {
+		err := f.finalizeErrOnce
+		f.finalizeErrOnce = nil
+		return err
+	}
+	f.finalizeUsage(usageKind, deliveryID, modelName)
 	return nil
 }
 func (f *fakeStore) MarkSkipped(context.Context, Context, int, string) error {

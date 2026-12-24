@@ -47,6 +47,15 @@ type ModelConfig struct {
 	TimeoutSeconds  int
 }
 
+// Usage claim states stored in usage_events.status. A pending row
+// claims one webhook delivery ID before command side effects and is
+// not counted; finalizing it to completed makes it the single counted
+// usage event for that delivery.
+const (
+	UsagePending   = "pending"
+	UsageCompleted = "completed"
+)
+
 // Store persists review metadata and loads LLM model configuration.
 // Implemented by DBStore; faked in handler tests.
 type Store interface {
@@ -56,7 +65,10 @@ type Store interface {
 	MarkCompleted(ctx context.Context, c Context, prNumber int, headSHA string, summaryCommentID int64, usageKind, deliveryID, modelName string) error
 	MarkSkipped(ctx context.Context, c Context, prNumber int, headSHA string) error
 	MarkFailed(ctx context.Context, c Context, prNumber int, headSHA string) error
-	RecordUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID, modelName string) error
+	UsageStatus(ctx context.Context, deliveryID string) (string, error)
+	ClaimUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID string) (string, error)
+	ReleaseUsageClaim(ctx context.Context, deliveryID string) error
+	FinalizeUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID, modelName string) error
 }
 
 // ErrUnknownContext means the installation/repository rows do not exist
@@ -177,10 +189,12 @@ func (s *DBStore) MarkRunning(ctx context.Context, c Context, prNumber int, head
 	return s.upsertReview(ctx, c, prNumber, headSHA, "running", nil, false)
 }
 
-// MarkCompleted records a finished review and one usage event. The
-// usage insert is idempotent on the webhook delivery ID, so a retried
-// job never double-counts (limit enforcement itself is step 7; counting
-// starts here so history is complete).
+// MarkCompleted records a finished review and finalizes its usage
+// event in one transaction. For command reviews this turns the pending
+// delivery claim into the single completed usage row; for automatic
+// reviews it inserts the completed row directly. Either way the webhook
+// delivery ID makes a retried job never double-count (limit enforcement
+// itself is step 7; counting starts here so history is complete).
 func (s *DBStore) MarkCompleted(ctx context.Context, c Context, prNumber int, headSHA string, summaryCommentID int64, usageKind, deliveryID, modelName string) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -216,9 +230,13 @@ func (s *DBStore) MarkCompleted(ctx context.Context, c Context, prNumber int, he
 	if _, err := tx.Exec(ctx, `
 		insert into public.usage_events
 			(installation_id, repository_id, kind, pr_number, github_delivery_id,
-			 model_name)
-		values ($1, $2, $3, $4, $5, $6)
-		on conflict (github_delivery_id) do nothing`,
+			 model_name, status, completed_at)
+		values ($1, $2, $3, $4, $5, $6, 'completed', now())
+		on conflict (github_delivery_id) do update set
+			status = 'completed',
+			completed_at = coalesce(public.usage_events.completed_at, now()),
+			model_name = coalesce(excluded.model_name,
+				public.usage_events.model_name)`,
 		c.InstallationID, c.RepositoryID, usageKind, prNumber, deliveryArg,
 		nullableString(modelName)); err != nil {
 		return fmt.Errorf("record usage event: %w", err)
@@ -247,24 +265,85 @@ func (s *DBStore) MarkFailed(ctx context.Context, c Context, prNumber int, headS
 	return s.upsertReview(ctx, c, prNumber, headSHA, "failed", nil, false)
 }
 
-// RecordUsage inserts one usage event for a completed command
-// (command_review / command_explain / command_summary). Idempotent on
-// the webhook delivery ID, so a retried job never double-counts. The
-// model name is internal metadata only, never public output.
-func (s *DBStore) RecordUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID, modelName string) error {
-	var deliveryArg *string
-	if deliveryID != "" {
-		deliveryArg = &deliveryID
+// UsageStatus returns the claim state for one webhook delivery ID:
+// UsagePending, UsageCompleted, or "" when no row exists yet.
+func (s *DBStore) UsageStatus(ctx context.Context, deliveryID string) (string, error) {
+	if deliveryID == "" {
+		return "", nil
 	}
+	var status string
+	err := s.pool.QueryRow(ctx, `
+		select status from public.usage_events
+		where github_delivery_id = $1`, deliveryID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("load usage status: %w", err)
+	}
+	return status, nil
+}
+
+// ClaimUsage claims a command delivery ID with a pending usage row
+// before model/GitHub side effects. It returns the resulting state:
+// UsagePending means this attempt (or a crashed/failed earlier attempt)
+// owns the claim and may execute/resume; UsageCompleted means the
+// command already finished and must be skipped entirely.
+func (s *DBStore) ClaimUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID string) (string, error) {
+	var status string
+	err := s.pool.QueryRow(ctx, `
+		insert into public.usage_events
+			(installation_id, repository_id, kind, pr_number, github_delivery_id,
+			 status, completed_at)
+		values ($1, $2, $3, $4, $5, 'pending', null)
+		on conflict (github_delivery_id) do nothing
+		returning status`,
+		c.InstallationID, c.RepositoryID, usageKind, prNumber, deliveryID).Scan(&status)
+	if err == nil {
+		return status, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return "", fmt.Errorf("claim command usage: %w", err)
+	}
+	// Conflict: an earlier attempt already claimed or completed it.
+	return s.UsageStatus(ctx, deliveryID)
+}
+
+// ReleaseUsageClaim removes a pending claim when a command permanently
+// did not run (for example the PR closed or commenting is forbidden),
+// so failed/skipped commands never count. Completed rows are untouched.
+func (s *DBStore) ReleaseUsageClaim(ctx context.Context, deliveryID string) error {
+	if deliveryID == "" {
+		return nil
+	}
+	if _, err := s.pool.Exec(ctx, `
+		delete from public.usage_events
+		where github_delivery_id = $1 and status = 'pending'`,
+		deliveryID); err != nil {
+		return fmt.Errorf("release command usage claim: %w", err)
+	}
+	return nil
+}
+
+// FinalizeUsage turns a pending command claim into the single completed
+// (counted) usage row after public output has been posted. It is
+// idempotent: finalizing an already-completed delivery keeps the
+// original completion time and model metadata. The model name is
+// internal metadata only, never public output.
+func (s *DBStore) FinalizeUsage(ctx context.Context, c Context, prNumber int, usageKind, deliveryID, modelName string) error {
 	if _, err := s.pool.Exec(ctx, `
 		insert into public.usage_events
 			(installation_id, repository_id, kind, pr_number, github_delivery_id,
-			 model_name)
-		values ($1, $2, $3, $4, $5, $6)
-		on conflict (github_delivery_id) do nothing`,
-		c.InstallationID, c.RepositoryID, usageKind, prNumber, deliveryArg,
+			 model_name, status, completed_at)
+		values ($1, $2, $3, $4, $5, $6, 'completed', now())
+		on conflict (github_delivery_id) do update set
+			status = 'completed',
+			completed_at = coalesce(public.usage_events.completed_at, now()),
+			model_name = coalesce(excluded.model_name,
+				public.usage_events.model_name)`,
+		c.InstallationID, c.RepositoryID, usageKind, prNumber, deliveryID,
 		nullableString(modelName)); err != nil {
-		return fmt.Errorf("record command usage event: %w", err)
+		return fmt.Errorf("finalize command usage event: %w", err)
 	}
 	return nil
 }

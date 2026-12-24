@@ -197,7 +197,11 @@ Markers used in this document:
   status comment explains why nothing ran and no usage counts. The
   triggering comment is re-fetched by ID (body never stored); an
   `explain` question and review-comment file/line context are used in
-  memory only.
+  memory only. Command execution is idempotent per webhook delivery:
+  the delivery is claimed as pending usage before side effects and
+  finalized to completed (counted) only after output is posted, so
+  job retries never double-count, repeat the model call after
+  completion, or double-post help/status/output comments.
 
 ### Failure behavior
 

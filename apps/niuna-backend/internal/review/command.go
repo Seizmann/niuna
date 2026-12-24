@@ -2,6 +2,8 @@ package review
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -45,6 +47,48 @@ func commandMarker(command string) string {
 	return "<!-- rexio-niuna:command:" + command + " -->"
 }
 
+// deliveryMarker identifies output already posted for one webhook
+// delivery, without exposing the delivery ID itself. If finalizing
+// usage fails after the comment was posted, a retry finds this marker
+// and finalizes usage instead of calling the model or posting again.
+func deliveryMarker(deliveryID string) string {
+	return deliveryMarkerPrefix(deliveryID) + " -->"
+}
+
+// deliveryMarkerPrefix matches both the plain delivery marker and the
+// review variant that appends the reviewed head SHA.
+func deliveryMarkerPrefix(deliveryID string) string {
+	sum := sha256.Sum256([]byte(deliveryID))
+	return "<!-- rexio-niuna:delivery:" + hex.EncodeToString(sum[:8])
+}
+
+// reviewDeliveryMarker is the delivery marker for command-review
+// summaries; it also records the reviewed head SHA so recovery can
+// finalize review state for the correct commit even if the PR head
+// moved before the retry.
+func reviewDeliveryMarker(deliveryID, headSHA string) string {
+	return strings.TrimSuffix(deliveryMarker(deliveryID), " -->") +
+		":" + headSHA + " -->"
+}
+
+var reviewDeliveryMarkerPattern = regexp.MustCompile(
+	`<!-- rexio-niuna:delivery:[0-9a-f]{16}:([0-9a-f]{7,64}) -->`)
+
+// parseReviewDeliveryMarker extracts the reviewed head SHA from a
+// command-review summary marker for this delivery.
+func parseReviewDeliveryMarker(body, deliveryID string) (string, bool) {
+	prefix := strings.TrimSuffix(deliveryMarker(deliveryID), " -->") + ":"
+	idx := strings.Index(body, prefix)
+	if idx < 0 {
+		return "", false
+	}
+	match := reviewDeliveryMarkerPattern.FindStringSubmatch(body[idx:])
+	if match == nil {
+		return "", false
+	}
+	return match[1], true
+}
+
 const maxExplainQuestionChars = 1_000
 
 // HandleCommand processes one command job (@rexio-niuna review /
@@ -59,13 +103,28 @@ func (e *Engine) HandleCommand(ctx context.Context, job jobs.Job) error {
 		return fmt.Errorf("parse command job payload: %w", err)
 	}
 	if payload.GitHubInstallationID <= 0 || payload.GitHubRepositoryID <= 0 ||
-		payload.PRNumber <= 0 || payload.CommentID <= 0 || payload.Command == "" {
+		payload.PRNumber <= 0 || payload.CommentID <= 0 || payload.Command == "" ||
+		payload.DeliveryID == "" {
 		return fmt.Errorf("command job payload missing ids")
 	}
 	log := e.logger().With(
 		"job_id", job.ID, "job_type", job.Type, "command", payload.Command,
 		"installation_id", payload.GitHubInstallationID,
 		"repo", payload.RepositoryFullName, "pr", payload.PRNumber)
+
+	// Idempotency gate: a known command whose delivery already
+	// finalized usage is complete. Skip before any GitHub or model
+	// side effect, so a job-ack failure can never rerun it.
+	if usageKindForCommand(payload.Command) != "" {
+		status, err := e.Store.UsageStatus(ctx, payload.DeliveryID)
+		if err != nil {
+			return err
+		}
+		if status == UsageCompleted {
+			log.Info("command skipped: delivery already completed")
+			return nil
+		}
+	}
 
 	rctx, err := e.Store.LoadContext(ctx,
 		payload.GitHubInstallationID, payload.GitHubRepositoryID, payload.PRNumber)
@@ -122,8 +181,8 @@ func (e *Engine) HandleCommand(ctx context.Context, job jobs.Job) error {
 			return nil
 		}
 		_, err := e.upsertCommandComment(ctx, installationID, repo,
-			payload.PRNumber, CommandUnknown,
-			RenderHelpComment(rctx.Language, pr.HeadSHA, rctx.Plan))
+			payload.PRNumber, CommandUnknown, payload.DeliveryID,
+			RenderHelpComment(rctx.Language, pr.HeadSHA, rctx.Plan, payload.DeliveryID))
 		if err != nil && (githubapp.IsNotFound(err) || githubapp.IsForbidden(err)) {
 			log.Warn("help comment not postable; skipping", "error", err)
 			return nil
@@ -133,14 +192,32 @@ func (e *Engine) HandleCommand(ctx context.Context, job jobs.Job) error {
 		if pr.State != "open" || pr.Draft || pr.AuthorBot {
 			return e.postCommandStatus(ctx, installationID, repo, payload, rctx, pr)
 		}
+		claimed, err := e.claimCommandUsage(ctx, rctx, payload)
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			log.Info("command skipped: delivery already completed")
+			return nil
+		}
 		// Force a fresh full review of the current head, even when this
-		// SHA was already reviewed. Usage counts as command_review.
+		// SHA was already reviewed. Usage counts as command_review and
+		// is finalized by MarkCompleted with the review state.
 		return e.handleReview(ctx, job, reviewOptions{
 			forceFull: true, usageKind: usageKindForCommand(CommandReview),
+			command: true,
 		})
 	case CommandSummary, CommandExplain:
 		if pr.State != "open" {
 			return e.postCommandStatus(ctx, installationID, repo, payload, rctx, pr)
+		}
+		claimed, err := e.claimCommandUsage(ctx, rctx, payload)
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			log.Info("command skipped: delivery already completed")
+			return nil
 		}
 		// Summary/explain are allowed on draft and bot-authored PRs:
 		// they describe the change, they do not review it.
@@ -149,6 +226,45 @@ func (e *Engine) HandleCommand(ctx context.Context, job jobs.Job) error {
 		log.Warn("command skipped: unknown command value")
 		return nil
 	}
+}
+
+// claimCommandUsage claims the delivery ID with a pending usage row
+// before model/GitHub side effects. It reports false when the delivery
+// already completed (skip everything); a pending row from an earlier
+// crashed/failed attempt is resumed, not double-counted.
+func (e *Engine) claimCommandUsage(ctx context.Context, rctx Context, payload jobPayload) (bool, error) {
+	status, err := e.Store.ClaimUsage(ctx, rctx, payload.PRNumber,
+		usageKindForCommand(payload.Command), payload.DeliveryID)
+	if err != nil {
+		return false, err
+	}
+	return status != UsageCompleted, nil
+}
+
+// releaseCommandClaim best-effort removes a pending claim when a
+// command permanently did not run, so it never counts. Transient
+// failures keep the pending claim for the retry to resume.
+func (e *Engine) releaseCommandClaim(ctx context.Context, deliveryID string) {
+	if err := e.Store.ReleaseUsageClaim(ctx, deliveryID); err != nil {
+		e.logger().Warn("release command usage claim failed", "error", err)
+	}
+}
+
+// findDeliveryComment returns Niuna's comment already posted for this
+// delivery, if any. Used to finalize usage after a partial failure
+// without repeating the model call or the public output.
+func (e *Engine) findDeliveryComment(ctx context.Context, installationID int64, repo string, prNumber int, deliveryID string) (githubapp.Comment, bool, error) {
+	comments, err := e.GitHub.ListIssueComments(ctx, installationID, repo, prNumber)
+	if err != nil {
+		return githubapp.Comment{}, false, err
+	}
+	marker := deliveryMarkerPrefix(deliveryID)
+	for _, existing := range comments {
+		if existing.AuthorBot && strings.Contains(existing.Body, marker) {
+			return existing, true, nil
+		}
+	}
+	return githubapp.Comment{}, false, nil
 }
 
 // fetchTriggerComment re-fetches the triggering comment by ID. Review
@@ -194,9 +310,9 @@ func (e *Engine) authorizeCommand(ctx context.Context, installationID int64, rep
 // place) when a known command cannot run because the PR is closed,
 // draft (review only), or bot-authored (review only). No usage counts.
 func (e *Engine) postCommandStatus(ctx context.Context, installationID int64, repo string, payload jobPayload, rctx Context, pr githubapp.PullRequest) error {
-	body := RenderCommandStatusComment(rctx.Language, payload.Command, pr, rctx.Plan)
+	body := RenderCommandStatusComment(rctx.Language, payload.Command, pr, rctx.Plan, payload.DeliveryID)
 	_, err := e.upsertCommandComment(ctx, installationID, repo,
-		payload.PRNumber, "status:"+payload.Command, body)
+		payload.PRNumber, "status:"+payload.Command, payload.DeliveryID, body)
 	if err != nil && (githubapp.IsNotFound(err) || githubapp.IsForbidden(err)) {
 		e.logger().Warn("command status comment not postable; skipping", "error", err)
 		return nil
@@ -219,10 +335,31 @@ func (e *Engine) runDescribeCommand(ctx context.Context, payload jobPayload, rct
 	repo := rctx.RepoFullName
 	log := e.logger().With("command", payload.Command, "repo", repo, "pr", payload.PRNumber)
 
+	// Partial-failure recovery: output for this delivery is already
+	// posted but usage finalization failed. Finalize only — never
+	// repeat the model call or mutate the comment again.
+	if _, found, err := e.findDeliveryComment(ctx, installationID, repo,
+		payload.PRNumber, payload.DeliveryID); err != nil {
+		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
+			log.Warn("command skipped: comments not accessible", "error", err)
+			e.releaseCommandClaim(ctx, payload.DeliveryID)
+			return nil
+		}
+		return err
+	} else if found {
+		if err := e.Store.FinalizeUsage(ctx, rctx, payload.PRNumber,
+			usageKindForCommand(payload.Command), payload.DeliveryID, ""); err != nil {
+			return err
+		}
+		log.Info("command completed: finalized previously posted output")
+		return nil
+	}
+
 	files, err := e.GitHub.ListPullRequestFiles(ctx, installationID, repo, payload.PRNumber)
 	if err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("command skipped: diff not accessible", "error", err)
+			e.releaseCommandClaim(ctx, payload.DeliveryID)
 			return nil
 		}
 		return err
@@ -261,17 +398,23 @@ func (e *Engine) runDescribeCommand(ctx context.Context, payload jobPayload, rct
 		Command: payload.Command, Language: rctx.Language,
 		Result: result, Diff: diff, HeadSHA: pr.HeadSHA, Plan: rctx.Plan,
 		ContextPath: comment.Path, ContextLine: comment.Line,
+		DeliveryID: payload.DeliveryID,
 	})
 	if _, err := e.upsertCommandComment(ctx, installationID, repo,
-		payload.PRNumber, payload.Command, body); err != nil {
+		payload.PRNumber, payload.Command, payload.DeliveryID, body); err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("command comment not postable; skipping", "error", err)
+			e.releaseCommandClaim(ctx, payload.DeliveryID)
 			return nil
 		}
+		// Keep the pending claim: if the post actually landed, the
+		// retry finds the delivery marker and only finalizes usage.
 		return err
 	}
-	if err := e.Store.RecordUsage(ctx, rctx, payload.PRNumber,
+	if err := e.Store.FinalizeUsage(ctx, rctx, payload.PRNumber,
 		usageKindForCommand(payload.Command), payload.DeliveryID, model); err != nil {
+		// Keep the pending claim; the retry finalizes from the
+		// delivery marker without repeating model or comment work.
 		return err
 	}
 	log.Info("command completed", "head_sha", pr.HeadSHA,
@@ -283,7 +426,7 @@ func (e *Engine) runDescribeCommand(ctx context.Context, payload jobPayload, rct
 // command in place, or creates it. Searching by marker (instead of a
 // stored ID) keeps the database metadata-only and makes job retries
 // after a successful post edit rather than double-post.
-func (e *Engine) upsertCommandComment(ctx context.Context, installationID int64, repo string, prNumber int, markerKey, body string) (int64, error) {
+func (e *Engine) upsertCommandComment(ctx context.Context, installationID int64, repo string, prNumber int, markerKey, deliveryID, body string) (int64, error) {
 	marker := commandMarker(markerKey)
 	comments, err := e.GitHub.ListIssueComments(ctx, installationID, repo, prNumber)
 	if err != nil {
@@ -291,6 +434,12 @@ func (e *Engine) upsertCommandComment(ctx context.Context, installationID int64,
 	}
 	for _, existing := range comments {
 		if existing.AuthorBot && strings.Contains(existing.Body, marker) {
+			if deliveryID != "" &&
+				strings.Contains(existing.Body, deliveryMarker(deliveryID)) {
+				// This delivery already posted; a retry must not
+				// edit or re-post the same output.
+				return existing.ID, nil
+			}
 			err := e.GitHub.UpdateIssueComment(ctx, installationID, repo, existing.ID, body)
 			if err == nil {
 				return existing.ID, nil
@@ -481,6 +630,7 @@ type CommandCommentInput struct {
 	Plan        string
 	ContextPath string
 	ContextLine int
+	DeliveryID  string
 }
 
 // RenderCommandComment renders the distinct summary/explain marker
@@ -491,6 +641,10 @@ func RenderCommandComment(input CommandCommentInput) string {
 	var b strings.Builder
 	b.WriteString(commandMarker(input.Command))
 	b.WriteString("\n")
+	if input.DeliveryID != "" {
+		b.WriteString(deliveryMarker(input.DeliveryID))
+		b.WriteString("\n")
+	}
 	if input.Command == CommandSummary {
 		b.WriteString("## 🐾 RexiO Niuna summary\n\n")
 	} else {
@@ -517,11 +671,16 @@ func RenderCommandComment(input CommandCommentInput) string {
 }
 
 // RenderHelpComment renders the unknown-command help reply.
-func RenderHelpComment(language, headSHA, plan string) string {
+func RenderHelpComment(language, headSHA, plan, deliveryID string) string {
 	bn := language == "bn"
 	var b strings.Builder
 	b.WriteString(commandMarker(CommandUnknown))
-	b.WriteString("\n## 🐾 RexiO Niuna\n\n")
+	b.WriteString("\n")
+	if deliveryID != "" {
+		b.WriteString(deliveryMarker(deliveryID))
+		b.WriteString("\n")
+	}
+	b.WriteString("## 🐾 RexiO Niuna\n\n")
 	if bn {
 		b.WriteString("আমি এই command-গুলো বুঝি:\n\n" +
 			"- `@rexio-niuna review` — নতুন করে full review\n" +
@@ -539,11 +698,16 @@ func RenderHelpComment(language, headSHA, plan string) string {
 
 // RenderCommandStatusComment explains briefly why a known command did
 // not run (closed PR, or review on a draft/bot-authored PR).
-func RenderCommandStatusComment(language, command string, pr githubapp.PullRequest, plan string) string {
+func RenderCommandStatusComment(language, command string, pr githubapp.PullRequest, plan, deliveryID string) string {
 	bn := language == "bn"
 	var b strings.Builder
 	b.WriteString(commandMarker("status:" + command))
-	b.WriteString("\n## 🐾 RexiO Niuna\n\n")
+	b.WriteString("\n")
+	if deliveryID != "" {
+		b.WriteString(deliveryMarker(deliveryID))
+		b.WriteString("\n")
+	}
+	b.WriteString("## 🐾 RexiO Niuna\n\n")
 	switch {
 	case pr.State != "open" && bn:
 		b.WriteString("এই PR বন্ধ, তাই command-টা চালানো হয়নি। PR আবার খুললে আবার চেষ্টা করা যাবে।\n")
