@@ -634,6 +634,10 @@ func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult
 			// the limit on the PR (once) instead of reviewing.
 			jobType = jobs.TypeLimitComment
 		case !isActive:
+			// Paid installations never reach this branch for an
+			// enabled, non-removed repository: upsertRepositories
+			// above promotes it (unlimited capacity). This is a
+			// defensive fallback only.
 			ignored = "repository_inactive"
 		}
 		return nil

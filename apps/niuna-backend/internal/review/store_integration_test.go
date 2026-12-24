@@ -399,8 +399,8 @@ func TestIntegrationClaimUsageLimitEnforcement(t *testing.T) {
 	wg.Wait()
 	wins, limited := 0, 0
 	for _, err := range errs {
-		switch {
-		case err == nil:
+		switch err {
+		case nil:
 			wins++
 		default:
 			if _, ok := AsLimitReached(err); ok {
