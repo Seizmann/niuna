@@ -167,14 +167,17 @@ func TestRenderSummaryPartialAndBangla(t *testing.T) {
 		Incremental:  true,
 		HeadSHA:      "abcdef1234567890",
 		Plan:         "free",
-		Model:        "free-model",
 		InlinePosted: true,
 	})
 	for _, want := range []string{"পরিবর্তনটা", "1 warning", "src/huge.go",
-		"Incremental re-review", "abcdef1", "model: free-model"} {
+		"Incremental re-review", "abcdef1", "plan: free",
+		"[RexiO Niuna](https://niuna.rexio.pro)", "AI code review"} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("summary missing %q:\n%s", want, summary)
 		}
+	}
+	if strings.Contains(summary, "model:") {
+		t.Fatalf("summary footer must not expose a model name/ID:\n%s", summary)
 	}
 }
 
@@ -190,15 +193,24 @@ func TestRenderSummaryNoFindingsInlineFallback(t *testing.T) {
 		Diff:         PreparedDiff{Files: []githubapp.PRFile{file("a.go", simplePatch, 1)}},
 		HeadSHA:      "abcdef1234567890",
 		Plan:         "paid",
-		Model:        "paid-model",
 		InlinePosted: false,
 	})
 	if !strings.Contains(summary, "listed here") || !strings.Contains(summary, "Boom") {
 		t.Fatalf("fallback findings missing:\n%s", summary)
 	}
+	for _, want := range []string{"plan: paid",
+		"Reviewed by [RexiO Niuna](https://niuna.rexio.pro)",
+		"AI code review that only comments"} {
+		if !strings.Contains(summary, want) {
+			t.Fatalf("summary footer missing %q:\n%s", want, summary)
+		}
+	}
+	if strings.Contains(summary, "model:") {
+		t.Fatalf("summary footer must not expose a model name/ID:\n%s", summary)
+	}
 	clean := RenderSummary(SummaryInput{
 		Language: "en", Result: Result{Summary: "Fine."},
-		HeadSHA: "abcdef1234567890", Plan: "free", Model: "m", InlinePosted: true,
+		HeadSHA: "abcdef1234567890", Plan: "free", InlinePosted: true,
 	})
 	if !strings.Contains(clean, "No issues found") {
 		t.Fatalf("clean summary wrong:\n%s", clean)
