@@ -306,3 +306,130 @@ func TestIntegrationReviewStoreAndModels(t *testing.T) {
 		t.Fatalf("prior review state wrong: %+v", rctx)
 	}
 }
+
+// TestIntegrationClaimUsageLimitEnforcement verifies race-safe plan
+// limit admission against real PostgreSQL: completed usage in the
+// current cycle plus live pending reservations never exceed the
+// limit, expired claims do not consume quota, a delivery's own
+// expired claim is re-admitted at the limit, and previous-cycle usage
+// does not count.
+func TestIntegrationClaimUsageLimitEnforcement(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping integration test")
+	}
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, url, 8)
+	if err != nil {
+		t.Fatalf("connect test database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	unique := time.Now().UnixNano()
+	installationGitHubID := unique % 1_000_000_000
+	repoGitHubID := installationGitHubID*10 + 2
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`delete from public.installations where github_installation_id = $1`,
+			installationGitHubID)
+	})
+	var installationID, repoID string
+	if err := pool.QueryRow(ctx, `
+		insert into public.installations
+			(github_installation_id, account_github_id, account_login, account_type, plan,
+			 cycle_started_at)
+		values ($1, $2, 'acme', 'organization', 'free', now() - interval '1 day')
+		returning id`, installationGitHubID, installationGitHubID+1).Scan(&installationID); err != nil {
+		t.Fatalf("insert installation: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `
+		insert into public.repositories
+			(installation_id, github_repo_id, full_name, is_active, language)
+		values ($1, $2, 'acme/limits', true, 'en')
+		returning id`, installationID, repoGitHubID).Scan(&repoID); err != nil {
+		t.Fatalf("insert repository: %v", err)
+	}
+	rctx := Context{
+		InstallationID: installationID, RepositoryID: repoID, Plan: "free",
+	}
+	store := NewDBStore(pool.Pool)
+	seedCompleted := func(delivery string, completedAgo string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `
+			insert into public.usage_events
+				(installation_id, repository_id, kind, pr_number, github_delivery_id,
+				 status, completed_at)
+			values ($1, $2, 'auto_review', 7, $3, 'completed', now() - $4::interval)`,
+			installationID, repoID, delivery, completedAgo); err != nil {
+			t.Fatalf("seed completed %s: %v", delivery, err)
+		}
+	}
+	// Previous-cycle usage must not count.
+	for i := 0; i < FreeReviewLimit; i++ {
+		seedCompleted(fmt.Sprintf("limit-prev-%d-%d", unique, i), "40 days")
+	}
+	// 49 completed in the current cycle: one slot remains.
+	for i := 0; i < FreeReviewLimit-1; i++ {
+		seedCompleted(fmt.Sprintf("limit-cur-%d-%d", unique, i), "1 hour")
+	}
+	// An expired pending claim must not consume the last slot.
+	if _, err := pool.Exec(ctx, `
+		insert into public.usage_events
+			(installation_id, repository_id, kind, pr_number, github_delivery_id,
+			 status, completed_at, claim_token, claim_expires_at)
+		values ($1, $2, 'auto_review', 7, $3, 'pending', null, 'stale-token',
+		        now() - interval '1 minute')`,
+		installationID, repoID, fmt.Sprintf("limit-stale-%d", unique)); err != nil {
+		t.Fatalf("seed expired pending: %v", err)
+	}
+
+	// Four concurrent claims race for the last slot: exactly one wins,
+	// the rest get LimitReachedError.
+	const racers = 4
+	errs := make([]error, racers)
+	var wg sync.WaitGroup
+	for i := 0; i < racers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, errs[i] = store.ClaimUsage(ctx, rctx, 7, "auto_review",
+				fmt.Sprintf("limit-race-%d-%d", unique, i))
+		}(i)
+	}
+	wg.Wait()
+	wins, limited := 0, 0
+	for _, err := range errs {
+		switch err {
+		case nil:
+			wins++
+		default:
+			if _, ok := AsLimitReached(err); ok {
+				limited++
+			} else {
+				t.Fatalf("unexpected claim error: %v", err)
+			}
+		}
+	}
+	if wins != 1 || limited != racers-1 {
+		t.Fatalf("concurrent claims at boundary: wins=%d limited=%d, want 1/%d",
+			wins, limited, racers-1)
+	}
+
+	// At the limit, a fresh delivery is refused...
+	if _, err := store.ClaimUsage(ctx, rctx, 7, "auto_review",
+		fmt.Sprintf("limit-over-%d", unique)); err == nil {
+		t.Fatal("claim over limit succeeded")
+	} else if _, ok := AsLimitReached(err); !ok {
+		t.Fatalf("claim over limit error = %v, want LimitReachedError", err)
+	}
+	// ...but the stale delivery's own expired claim is re-admitted
+	// (it held a reservation from before), even at the limit.
+	claim, err := store.ClaimUsage(ctx, rctx, 7, "auto_review",
+		fmt.Sprintf("limit-stale-%d", unique))
+	if err != nil {
+		t.Fatalf("own expired claim re-admission: %v", err)
+	}
+	if claim.Token == "" || claim.Token == "stale-token" {
+		t.Fatalf("own claim takeover token = %q", claim.Token)
+	}
+}

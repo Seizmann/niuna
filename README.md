@@ -187,8 +187,9 @@ Each step lands as its own branch and pull request with human review.
   comments, incremental re-review, check runs
 - [x] **6. Commands** — `review`, `explain`, `summary` with permission
   checks
-- [ ] **7. Plans and limits** — usage counting, free/paid enforcement,
-  billing
+- [x] **7a. Plans and limits enforcement** — race-safe usage limits,
+  cycle reset, limit comments
+- [ ] **7b. Billing** — paid plan with the chosen payment provider
 - [ ] **8. Website** — landing, pricing, GitHub sign-in, dashboard, docs
 - [ ] **9. Admin app** — installations, usage, revenue/cost, blocking
 - [ ] **10. Beta** on the maintainer's own repositories

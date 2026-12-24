@@ -309,13 +309,24 @@ func TestIntegrationRepositoryActivationPromotion(t *testing.T) {
 	assertRepo(2, true, false)
 	assertRepo(3, false, false)
 
-	// Capacity is full: work for the inactive repository stays ignored.
+	// Capacity is full: work for the inactive repository enqueues a
+	// limit_comment job (step 7a) instead of a review or a silent ignore.
 	resp := openPR(3, "gamma", 21, fmt.Sprintf("promotion-%d-gamma-full", unique))
-	if resp["status"] != "ignored" || resp["reason"] != "repository_inactive" {
+	if resp["status"] != "accepted" {
 		t.Fatalf("gamma PR with full capacity: %v", resp)
 	}
-	if got := jobCount(); got != 0 {
-		t.Fatalf("ignored PR created %d jobs, want 0", got)
+	if got := jobCount(); got != 1 {
+		t.Fatalf("over-limit PR created %d jobs, want 1 limit_comment", got)
+	}
+	var jobType string
+	if err := pool.QueryRow(ctx, `
+		select j.type from public.jobs j
+		join public.installations i on i.id = j.installation_id
+		where i.github_installation_id = $1`, installationID).Scan(&jobType); err != nil {
+		t.Fatalf("load over-limit job type: %v", err)
+	}
+	if jobType != "limit_comment" {
+		t.Fatalf("over-limit job type = %q, want limit_comment", jobType)
 	}
 
 	// A selection change that adds delta and removes alpha gives delta
@@ -348,8 +359,8 @@ func TestIntegrationRepositoryActivationPromotion(t *testing.T) {
 		t.Fatalf("gamma PR with available capacity: %v", resp)
 	}
 	assertRepo(3, true, false)
-	if got := jobCount(); got != 1 {
-		t.Fatalf("accepted PR jobs=%d, want 1", got)
+	if got := jobCount(); got != 2 {
+		t.Fatalf("accepted PR jobs=%d, want 2 (limit comment + review)", got)
 	}
 
 	// Paid upgrade: an inactive repository beyond the free limit
@@ -360,8 +371,8 @@ func TestIntegrationRepositoryActivationPromotion(t *testing.T) {
 	assertRepo(5, true, false)
 	assertRepo(6, false, false)
 	resp = openPR(6, "zeta", 23, fmt.Sprintf("promotion-%d-zeta-free", unique))
-	if resp["status"] != "ignored" || resp["reason"] != "repository_inactive" {
-		t.Fatalf("zeta PR on free plan: %v", resp)
+	if resp["status"] != "accepted" {
+		t.Fatalf("zeta PR on free plan (limit comment): %v", resp)
 	}
 	if _, err := pool.Exec(ctx, `
 		update public.installations set plan = 'paid'
@@ -373,8 +384,8 @@ func TestIntegrationRepositoryActivationPromotion(t *testing.T) {
 		t.Fatalf("zeta PR on paid plan: %v", resp)
 	}
 	assertRepo(6, true, false)
-	if got := jobCount(); got != 2 {
-		t.Fatalf("paid PR jobs=%d, want 2", got)
+	if got := jobCount(); got != 4 {
+		t.Fatalf("paid PR jobs=%d, want 4 (2 limit comments + 2 reviews)", got)
 	}
 }
 

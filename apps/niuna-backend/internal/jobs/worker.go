@@ -15,7 +15,7 @@ type Handler func(ctx context.Context, job Job) error
 
 // Worker polls the queue and dispatches jobs to registered handlers.
 // Only job types with a registered handler are claimed: jobs for later
-// roadmap steps (command before step 6, limit_comment before step 7)
+// roadmap steps
 // stay queued untouched. The worker is disabled by default
 // (WORKER_ENABLED) until the owner enables the review engine.
 type Worker struct {

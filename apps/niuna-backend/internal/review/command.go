@@ -136,8 +136,9 @@ func (e *Engine) HandleCommand(ctx context.Context, job jobs.Job) error {
 	if err != nil {
 		return err
 	}
-	if rctx.InstallationStatus != "active" || rctx.RepoRemoved ||
-		!rctx.RepoActive || !rctx.RepoEnabled {
+	repoLimited := repoLimitEligible(rctx)
+	if !repoLimited && (rctx.InstallationStatus != "active" || rctx.RepoRemoved ||
+		!rctx.RepoActive || !rctx.RepoEnabled) {
 		log.Info("command skipped: installation or repository inactive",
 			"installation_status", rctx.InstallationStatus)
 		return nil
@@ -175,6 +176,14 @@ func (e *Engine) HandleCommand(ctx context.Context, job jobs.Job) error {
 		log.Info("command ignored: unauthorized commander")
 		return nil
 	}
+	if repoLimited {
+		// Beyond the free plan's active repositories: explain once
+		// per PR instead of silently ignoring the command. No usage.
+		if pr.State != "open" {
+			return nil
+		}
+		return e.postRepoLimitComment(ctx, rctx, payload)
+	}
 
 	switch payload.Command {
 	case CommandUnknown:
@@ -192,6 +201,12 @@ func (e *Engine) HandleCommand(ctx context.Context, job jobs.Job) error {
 	case CommandReview:
 		if pr.State != "open" || pr.Draft || pr.AuthorBot {
 			return e.postCommandStatus(ctx, installationID, repo, payload, rctx, pr)
+		}
+		if recovered, err := e.recoverPostedCommandOutput(ctx, payload, rctx, pr); err != nil {
+			return err
+		} else if recovered {
+			log.Info("command completed: finalized previously posted output")
+			return nil
 		}
 		claim, err := e.claimCommandUsage(ctx, rctx, payload)
 		if err != nil {
@@ -224,6 +239,12 @@ func (e *Engine) HandleCommand(ctx context.Context, job jobs.Job) error {
 		if pr.State != "open" {
 			return e.postCommandStatus(ctx, installationID, repo, payload, rctx, pr)
 		}
+		if recovered, err := e.recoverPostedCommandOutput(ctx, payload, rctx, pr); err != nil {
+			return err
+		} else if recovered {
+			log.Info("command completed: finalized previously posted output")
+			return nil
+		}
 		claim, err := e.claimCommandUsage(ctx, rctx, payload)
 		if err != nil {
 			return err
@@ -255,8 +276,73 @@ func (e *Engine) HandleCommand(ctx context.Context, job jobs.Job) error {
 // and performs no side effects; an expired lease is taken over
 // atomically and marker recovery prevents duplicate output/count.
 func (e *Engine) claimCommandUsage(ctx context.Context, rctx Context, payload jobPayload) (UsageClaim, error) {
-	return e.Store.ClaimUsage(ctx, rctx, payload.PRNumber,
+	claim, err := e.Store.ClaimUsage(ctx, rctx, payload.PRNumber,
 		usageKindForCommand(payload.Command), payload.DeliveryID)
+	if limitErr, ok := AsLimitReached(err); ok {
+		// Exhausted limit: post the once-per-cycle upgrade comment
+		// and complete the job without counting usage. A posting
+		// failure is returned so the job retries the comment.
+		if postErr := e.postUsageLimitComment(ctx, rctx, payload, limitErr); postErr != nil {
+			return UsageClaim{}, postErr
+		}
+		return UsageClaim{Status: UsageCompleted}, nil
+	}
+	return claim, err
+}
+
+// recoverPostedCommandOutput finalizes usage when this delivery's
+// output is already posted but usage finalization previously failed
+// and the claim was released. The work already happened, so recovery
+// never demands a new limit admission. Reports whether recovery ran.
+func (e *Engine) recoverPostedCommandOutput(ctx context.Context, payload jobPayload, rctx Context, pr githubapp.PullRequest) (bool, error) {
+	repo := rctx.RepoFullName
+	if repo == "" {
+		repo = payload.RepositoryFullName
+	}
+	existing, found, err := e.findDeliveryComment(ctx, payload.GitHubInstallationID,
+		repo, payload.PRNumber, payload.DeliveryID)
+	if err != nil {
+		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
+			return true, nil
+		}
+		return false, err
+	}
+	if !found {
+		return false, nil
+	}
+	token, err := e.claimForRecovery(ctx, rctx, payload.PRNumber,
+		usageKindForCommand(payload.Command), payload.DeliveryID)
+	if err != nil {
+		return false, err
+	}
+	if payload.Command == CommandReview {
+		headSHA, ok := parseReviewDeliveryMarker(existing.Body, payload.DeliveryID)
+		if !ok {
+			headSHA = pr.HeadSHA
+		}
+		if err := e.Store.MarkCompleted(ctx, rctx, payload.PRNumber, headSHA,
+			existing.ID, usageKindForCommand(payload.Command),
+			payload.DeliveryID, "", token); err != nil {
+			if token != "" {
+				e.releaseCommandClaim(ctx, payload.DeliveryID, token)
+			}
+			return false, err
+		}
+		return true, nil
+	}
+	if token != "" {
+		if err := e.Store.FinalizeUsage(ctx, rctx, payload.PRNumber,
+			usageKindForCommand(payload.Command), payload.DeliveryID, "", token); err != nil {
+			e.releaseCommandClaim(ctx, payload.DeliveryID, token)
+			return false, err
+		}
+		return true, nil
+	}
+	if err := e.Store.RecordUsage(ctx, rctx, payload.PRNumber,
+		usageKindForCommand(payload.Command), payload.DeliveryID); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // withClaimHeartbeat renews the owner's lease while the command

@@ -80,8 +80,8 @@ queued untouched instead of burning retries.
 bodies. Enqueue enforces a JSON object of at most 8 KB, matching the
 schema cap. Job types: `auto_review`, `incremental_review`, `command`,
 `limit_comment`. The review engine (step 5) handles the first two and
-the command handler (step 6) handles `command`; `limit_comment`
-(step 7) jobs remain queued.
+the command handler (step 6) handles `command`; `limit_comment` (step 7a) jobs post the free-repository-limit
+comment.
 
 ## GitHub App webhooks (step 4)
 
@@ -214,7 +214,8 @@ review-comment file/line context are used in memory only.
   only, and never counts usage.
 - Every known command records one usage event
   (`command_review` / `command_explain` / `command_summary`),
-  idempotent on the webhook delivery ID; limit enforcement is step 7.
+  idempotent on the webhook delivery ID; limit enforcement is step 7a
+  (below).
   The delivery is first claimed as a `pending` usage row (not counted)
   before model/GitHub side effects and finalized to `completed` only
   after output is posted. The claim is exclusive: one worker wins the
@@ -347,3 +348,33 @@ On the home server, from a checkout of this repository:
 
 Nothing in this repository deploys itself: merging publishes an image,
 and a human runs the deploy script on the home server.
+
+## Plan limits (step 7a)
+
+Free installations get 50 reviews per monthly cycle and 2 active
+repositories; paid installations get 500 and unlimited repositories
+(`installations.plan`; billing that flips the plan is step 7b). Every
+auto review, incremental re-review, and command counts as 1;
+unknown/help/status commands are free.
+
+Admission is race-safe: before model/GitHub side effects, each
+counted job claims its webhook delivery as a `pending` usage
+reservation in a transaction that locks the installation row.
+Completed usage in the current cycle plus live pending claims can
+never exceed the limit, so concurrent jobs cannot overshoot.
+Expired pending claims do not consume quota, and a delivery retrying
+its own expired claim is always re-admitted (it already held a
+reservation). Output already posted before a partial failure is
+finalized from its delivery marker without a new admission.
+
+The cycle is anchored on the install/billing date
+(`installations.cycle_started_at`); the current window is derived
+from the anchor, preserving month-end anchoring (Jan 31 → Feb 28 →
+Mar 31). When the limit is exhausted, the bot posts one upgrade
+comment per PR per cycle (hidden marker; English or Bangla per
+repository setting, linking https://niuna.rexio.pro, never exposing
+model names), counts no usage, and creates no check run. A PR or
+command on a free-plan repository beyond the 2 active ones enqueues
+a `limit_comment` job that explains the repository limit once per
+PR (command-triggered jobs keep author/collaborator authorization);
+disabled, removed, suspended, draft, and bot cases stay silent.

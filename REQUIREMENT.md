@@ -93,6 +93,20 @@ Markers used in this document:
   on the PR saying the limit is reached, with an upgrade prompt.
   - **DEFAULT** The limit comment is posted at most once per PR, so
     it does not spam every push.
+- **DEFAULT (implemented step 7a)** Enforcement is race-safe: every
+  counted job first claims its delivery as a pending usage
+  reservation under the installation row lock; completed usage in
+  the current cycle plus live pending claims can never exceed the
+  limit, and expired claims do not consume quota. The usage-limit
+  comment is posted at most once per PR **per cycle** (marker
+  comment), again in a later cycle, with the reset date and an
+  upgrade link; it counts no usage and creates no check run. The
+  repository-limit comment is posted at most once per PR.
+  Unknown/help/status commands stay free at the limit. The cycle
+  anchor (`installations.cycle_started_at`, install/billing date)
+  is preserved across short months — Jan 31 → Feb 28 → Mar 31 — and
+  the current window is derived from it; billing (step 7b) flips
+  `installations.plan` and the anchor.
 - **DEFAULT** Each installation (personal account or organization)
   has its own plan and usage counter.
 
@@ -353,7 +367,8 @@ Order is a **DEFAULT** proposal; Sijan approves the final order.
 6. Commands: `review`, `explain`, `summary` with author/collaborator
    permission checks. (Implemented 2026-12-24; see section 4.)
 7. Plans and limits: usage counting, cycle reset, free repo limit,
-   limit comments, paid plan with the chosen payment provider.
+   limit comments (7a, implemented), paid plan billing with the
+   chosen payment provider (7b).
 8. Website: landing, pricing, GitHub sign-in, dashboard with usage
    and per-repo settings, docs, privacy/terms.
 9. Admin app: installations, usage, revenue/cost overview, blocking,

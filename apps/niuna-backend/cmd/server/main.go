@@ -110,8 +110,9 @@ func run() error {
 		worker.Register(jobs.TypeAutoReview, engine.Handle)
 		worker.Register(jobs.TypeIncrementalReview, engine.Handle)
 		worker.Register(jobs.TypeCommand, engine.HandleCommand)
+		worker.Register(jobs.TypeLimitComment, engine.HandleLimitComment)
 		go worker.Run(ctx)
-		logger.Info("review/command worker started", "concurrency", cfg.WorkerConcurrency)
+		logger.Info("review/command/limit worker started", "concurrency", cfg.WorkerConcurrency)
 	} else {
 		logger.Info("worker disabled (WORKER_ENABLED=false); webhook-only mode")
 	}
