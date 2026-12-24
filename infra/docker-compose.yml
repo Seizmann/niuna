@@ -1,0 +1,49 @@
+# Production compose for the Niuna backend on the home server.
+# Run through infra/deploy.sh so .env is validated and the image reference
+# is pinned. The port is bound to loopback only: public traffic arrives
+# through Cloudflare Tunnel (niuna-api.rexio.pro), never a public port.
+# The tunnel itself is configured by the owner on the home server and is
+# intentionally not part of this compose file yet.
+
+name: niuna
+
+services:
+  backend:
+    image: ${BACKEND_IMAGE_REF:-ghcr.io/seizmann/niuna-backend:latest}
+    restart: unless-stopped
+    environment:
+      APP_ENV: production
+      PORT: ${PORT:-8080}
+      DATABASE_URL: ${DATABASE_URL:-}
+      DATABASE_MAX_CONNS: ${DATABASE_MAX_CONNS:-}
+      LOG_LEVEL: ${LOG_LEVEL:-}
+      WORKER_ENABLED: ${WORKER_ENABLED:-}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-}
+      # Later roadmap steps (GitHub App, LLM, auth) read these; passing
+      # them through now keeps the server .env stable across deploys.
+      GITHUB_APP_ID: ${GITHUB_APP_ID:-}
+      GITHUB_APP_PRIVATE_KEY: ${GITHUB_APP_PRIVATE_KEY:-}
+      GITHUB_WEBHOOK_SECRET: ${GITHUB_WEBHOOK_SECRET:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL_FREE: ${LLM_MODEL_FREE:-}
+      LLM_MODEL_PAID: ${LLM_MODEL_PAID:-}
+      AUTH_ENCRYPTION_KEY: ${AUTH_ENCRYPTION_KEY:-}
+      COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
+    ports:
+      - "127.0.0.1:${PORT:-8080}:${PORT:-8080}"
+    healthcheck:
+      test: ["CMD", "/app/server", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 256M
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

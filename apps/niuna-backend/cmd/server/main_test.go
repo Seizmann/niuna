@@ -1,37 +1,33 @@
 package main
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 )
 
-func TestHealthHandler(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
-	rec := httptest.NewRecorder()
+func TestRunHealthcheckOK(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(
+		func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		}))
+	defer srv.Close()
 
-	newMux().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected status 200, got %d", rec.Code)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("parse test server URL: %v", err)
 	}
-	var body map[string]string
-	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if body["service"] != "niuna-backend" || body["status"] != "ok" {
-		t.Fatalf("unexpected body: %v", body)
+	t.Setenv("PORT", u.Port())
+	if code := runHealthcheck(); code != 0 {
+		t.Fatalf("expected healthcheck exit 0, got %d", code)
 	}
 }
 
-func TestUnknownRouteIsNotFound(t *testing.T) {
-	req := httptest.NewRequest(http.MethodGet, "/nope", nil)
-	rec := httptest.NewRecorder()
-
-	newMux().ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusNotFound {
-		t.Fatalf("expected status 404, got %d", rec.Code)
+func TestRunHealthcheckFailsWhenDown(t *testing.T) {
+	// Port 1 is reserved and nothing listens there in the test env.
+	t.Setenv("PORT", "1")
+	if code := runHealthcheck(); code == 0 {
+		t.Fatal("expected healthcheck to fail when server is down")
 	}
 }

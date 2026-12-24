@@ -17,8 +17,9 @@
 </p>
 
 > [!NOTE]
-> **Status: in development.** The monorepo foundation is merged and CI is
-> green, but the bot is not publicly installable yet. The plan is a beta on
+> **Status: in development.** The monorepo foundation and database schema
+> are merged and CI is green, but the bot is not publicly installable yet.
+> The plan is a beta on
 > the maintainer's own repositories first, then a public launch. The full
 > specification lives in [`REQUIREMENT.md`](REQUIREMENT.md), with the
 > decision log behind it in [`DISCUSSION.md`](DISCUSSION.md).
@@ -163,7 +164,9 @@ go test -race ./...
 ```
 
 Copy `.env.example` to `.env` for local use; never commit `.env` files.
-Real secrets live only in server environment settings.
+Real secrets live only in server environment settings. Backend
+configuration, endpoints, the job queue, and home-server deployment are
+documented in [`apps/niuna-backend/README.md`](apps/niuna-backend/README.md).
 
 ## 🗺️ Roadmap
 
@@ -171,7 +174,7 @@ Each step lands as its own branch and pull request with human review.
 
 - [x] **1. Repository foundation** — pnpm workspace, app skeletons, CI,
   branch protection
-- [ ] **2. Database schema** and migrations (Supabase Postgres)
+- [x] **2. Database schema** and migrations (Supabase Postgres)
 - [ ] **3. Backend foundation** — Go server, health check, config, jobs,
   deployment
 - [ ] **4. GitHub App** registration, webhook receiver, installation

@@ -28,6 +28,11 @@ playwright-report/
 test-results/
 blob-report/
 
+# Deploy state (home server only, written by infra/deploy.sh)
+infra/.deploy-state
+infra/.deploy-state.tmp
+infra/.deploy.lock
+
 # Logs
 *.log
 npm-debug.log*
