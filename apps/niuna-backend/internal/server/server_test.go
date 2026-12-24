@@ -103,3 +103,30 @@ func TestRequestIDEchoed(t *testing.T) {
 		t.Fatalf("expected echoed request id, got %q", got)
 	}
 }
+
+func TestWebhookRouteNotConfigured(t *testing.T) {
+	rec, body := get(t, testHandler(nil), http.MethodPost, "/webhooks/github")
+	if rec.Code != http.StatusServiceUnavailable || body["status"] != "not_configured" {
+		t.Fatalf("webhook not configured: %d %v", rec.Code, body)
+	}
+	rec, _ = get(t, testHandler(nil), http.MethodGet, "/webhooks/github")
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("webhook GET: got %d, want 405", rec.Code)
+	}
+}
+
+func TestWebhookRouteDelegatesToHandler(t *testing.T) {
+	called := false
+	h := New(Options{
+		Env:    "test",
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Webhook: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			called = true
+			writeJSON(w, http.StatusAccepted, map[string]any{"status": "pong"})
+		}),
+	})
+	rec, body := get(t, h, http.MethodPost, "/webhooks/github")
+	if !called || rec.Code != http.StatusAccepted || body["status"] != "pong" {
+		t.Fatalf("webhook delegation: called=%v code=%d body=%v", called, rec.Code, body)
+	}
+}

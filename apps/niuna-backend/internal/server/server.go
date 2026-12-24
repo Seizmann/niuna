@@ -26,14 +26,21 @@ type Options struct {
 	Env string
 	// DB may be nil when DATABASE_URL is not configured (development).
 	// /readyz then reports not-ready instead of pretending to be ready.
-	DB     Pinger
-	Logger *slog.Logger
+	DB Pinger
+	// Webhook is the GitHub App webhook handler (POST /webhooks/github).
+	// When nil, the route answers 503 not_configured.
+	Webhook http.Handler
+	// GitHubAppConfigured is reported by /api/v1/meta (boolean only).
+	GitHubAppConfigured bool
+	Logger              *slog.Logger
 }
 
 type handler struct {
-	env    string
-	db     Pinger
-	logger *slog.Logger
+	env                 string
+	db                  Pinger
+	webhook             http.Handler
+	githubAppConfigured bool
+	logger              *slog.Logger
 }
 
 // New returns the root HTTP handler with middleware applied.
@@ -42,12 +49,16 @@ func New(opts Options) http.Handler {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	h := &handler{env: opts.Env, db: opts.DB, logger: logger}
+	h := &handler{
+		env: opts.Env, db: opts.DB, webhook: opts.Webhook,
+		githubAppConfigured: opts.GitHubAppConfigured, logger: logger,
+	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.healthz)
 	mux.HandleFunc("GET /readyz", h.readyz)
 	mux.HandleFunc("GET /api/v1/meta", h.meta)
+	mux.HandleFunc("POST /webhooks/github", h.githubWebhook)
 	mux.HandleFunc("/", h.fallback)
 
 	return h.recoverPanic(h.requestID(h.accessLog(mux)))
@@ -102,18 +113,30 @@ func (h *handler) readyz(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) meta(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"service":     "niuna-backend",
-		"name":        "RexiO Niuna",
-		"status":      "ok",
-		"version":     buildinfo.Version,
-		"commit":      buildinfo.Commit,
-		"environment": h.env,
+		"service":               "niuna-backend",
+		"name":                  "RexiO Niuna",
+		"status":                "ok",
+		"version":               buildinfo.Version,
+		"commit":                buildinfo.Commit,
+		"environment":           h.env,
+		"github_app_configured": h.githubAppConfigured,
 	})
+}
+
+func (h *handler) githubWebhook(w http.ResponseWriter, r *http.Request) {
+	if h.webhook == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"status": "not_configured",
+			"error":  "github app webhook is not configured",
+		})
+		return
+	}
+	h.webhook.ServeHTTP(w, r)
 }
 
 func (h *handler) fallback(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
-	case "/healthz", "/readyz", "/api/v1/meta":
+	case "/healthz", "/readyz", "/api/v1/meta", "/webhooks/github":
 		writeError(w, r, http.StatusMethodNotAllowed, "method_not_allowed",
 			"method not allowed for this route")
 	default:

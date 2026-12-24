@@ -1,10 +1,25 @@
 package config
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
 	"log/slog"
 	"strings"
 	"testing"
 )
+
+func testKeyPEM(t *testing.T) string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{
+		Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key),
+	}))
+}
 
 func envGetter(env map[string]string) func(string) string {
 	return func(key string) string { return env[key] }
@@ -16,7 +31,8 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatalf("load defaults: %v", err)
 	}
 	if cfg.Env != "development" || cfg.Port != 8080 || cfg.DatabaseURL != "" ||
-		cfg.LogLevel != slog.LevelInfo || cfg.WorkerEnabled || cfg.WorkerConcurrency != 2 {
+		cfg.LogLevel != slog.LevelInfo || cfg.WorkerEnabled || cfg.WorkerConcurrency != 2 ||
+		cfg.GitHubAppSlug != "rexio-niuna" || cfg.GitHubAppConfigured() || cfg.WebhookConfigured() {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}
 }
@@ -30,18 +46,23 @@ func TestLoadProductionRequiresDatabase(t *testing.T) {
 
 func TestLoadProductionOK(t *testing.T) {
 	cfg, err := loadFrom(envGetter(map[string]string{
-		"APP_ENV":            "production",
-		"DATABASE_URL":       "postgres://user:pass@localhost:5432/niuna",
-		"PORT":               "18080",
-		"LOG_LEVEL":          "debug",
-		"WORKER_ENABLED":     "true",
-		"WORKER_CONCURRENCY": "4",
+		"APP_ENV":                "production",
+		"DATABASE_URL":           "postgres://user:pass@localhost:5432/niuna",
+		"PORT":                   "18080",
+		"LOG_LEVEL":              "debug",
+		"WORKER_ENABLED":         "true",
+		"WORKER_CONCURRENCY":     "4",
+		"GITHUB_APP_ID":          "12345",
+		"GITHUB_APP_PRIVATE_KEY": strings.ReplaceAll(strings.TrimSpace(testKeyPEM(t)), "\n", `\n`),
+		"GITHUB_WEBHOOK_SECRET":  "test-secret",
 	}))
 	if err != nil {
 		t.Fatalf("load production: %v", err)
 	}
 	if !cfg.IsProduction() || cfg.Port != 18080 || cfg.LogLevel != slog.LevelDebug ||
-		!cfg.WorkerEnabled || cfg.WorkerConcurrency != 4 {
+		!cfg.WorkerEnabled || cfg.WorkerConcurrency != 4 ||
+		!cfg.GitHubAppConfigured() || !cfg.WebhookConfigured() ||
+		!strings.Contains(cfg.GitHubAppPrivateKey, "\n") {
 		t.Fatalf("unexpected config: %+v", cfg)
 	}
 }
@@ -57,6 +78,10 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		"bad db url":     {"DATABASE_URL": "mysql://localhost/db"},
 		"bad max conns":  {"DATABASE_MAX_CONNS": "0"},
 		"bad concurreny": {"WORKER_CONCURRENCY": "100"},
+		"bad app id":     {"GITHUB_APP_ID": "abc"},
+		"app id no key":  {"GITHUB_APP_ID": "123"},
+		"bad slug":       {"GITHUB_APP_SLUG": "Not A Slug"},
+		"bad key":        {"GITHUB_APP_ID": "123", "GITHUB_APP_PRIVATE_KEY": "nope"},
 	}
 	for name, env := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -76,5 +101,34 @@ func TestLoadErrorNeverEchoesDatabaseURL(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "super-secret-value") {
 		t.Fatalf("error leaked credentials: %v", err)
+	}
+}
+
+func TestLoadProductionRequiresGitHubApp(t *testing.T) {
+	base := map[string]string{
+		"APP_ENV":      "production",
+		"DATABASE_URL": "postgres://user:pass@localhost:5432/db",
+	}
+	if _, err := loadFrom(envGetter(base)); err == nil ||
+		!strings.Contains(err.Error(), "GITHUB_WEBHOOK_SECRET") {
+		t.Fatalf("expected webhook secret requirement, got %v", err)
+	}
+	base["GITHUB_WEBHOOK_SECRET"] = "s"
+	if _, err := loadFrom(envGetter(base)); err == nil ||
+		!strings.Contains(err.Error(), "GITHUB_APP_ID") {
+		t.Fatalf("expected app credentials requirement, got %v", err)
+	}
+}
+
+func TestLoadErrorNeverEchoesPrivateKey(t *testing.T) {
+	_, err := loadFrom(envGetter(map[string]string{
+		"GITHUB_APP_ID":          "123",
+		"GITHUB_APP_PRIVATE_KEY": "super-secret-key-material",
+	}))
+	if err == nil {
+		t.Fatal("expected error")
+	}
+	if strings.Contains(err.Error(), "super-secret-key-material") {
+		t.Fatalf("error leaked key material: %v", err)
 	}
 }

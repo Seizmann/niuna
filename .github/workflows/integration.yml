@@ -64,8 +64,8 @@ jobs:
           go-version-file: apps/niuna-backend/go.mod
           cache: false
 
-      - name: Backend job-queue integration tests
+      - name: Backend integration tests (jobs + webhooks)
         working-directory: apps/niuna-backend
         env:
           TEST_DATABASE_URL: postgres://${{ env.PGUSER }}:${{ env.PGPASSWORD }}@localhost:${{ env.PGPORT }}/${{ env.PGDATABASE }}?sslmode=disable
-        run: go test -race -count=1 -run Integration -v ./internal/jobs/
+        run: go test -race -count=1 -run Integration -v ./internal/jobs/ ./internal/githubapp/
