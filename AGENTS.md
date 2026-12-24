@@ -42,15 +42,12 @@ instruction wins and `REQUIREMENT.md` must be updated in the same PR.
 10. **Never claim work is done, live, or verified without actually running
     the tests or checking the live page.** State exactly what was verified.
 
-Branch protection for `main`: the target ruleset mirrors the VaboBD project
-("Protect main": restrict deletions, block force pushes, require a PR with
+Branch protection for `main`: the "Protect main" ruleset mirrors the
+VaboBD project (restrict deletions, block force pushes, require a PR with
 1 approval, dismiss stale approvals, require approval of the most recent
 push, require conversation resolution, squash-only merges, branches up to
-date, required status checks, empty bypass list). **It is not enabled yet**
-as of the foundation PR — only the repository owner can enable it in repo
-settings. Until it is enabled, the workflow above is enforced by
-convention, not by GitHub; follow it exactly as if it were enforced, and
-never work around the ruleset once it exists.
+date, required status checks, empty bypass list). **It is enabled and
+active** since 2026-12-24. Never work around the ruleset.
 
 ## Project rules (REQUIREMENT.md)
 
