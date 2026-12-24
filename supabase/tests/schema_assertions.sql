@@ -51,6 +51,13 @@ begin
     raise exception 'forbidden content column found (metadata-only rule)';
   end if;
 
+  -- Repository selection reconciliation state.
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'installations'
+                   and column_name = 'repository_selection' and data_type = 'text') then
+    raise exception 'installations.repository_selection must be text';
+  end if;
+
   -- LLM config: API key exists only as bytea ciphertext.
   if not exists (select 1 from information_schema.columns
                  where table_schema = 'public' and table_name = 'llm_models'
@@ -102,9 +109,19 @@ begin
 
   insert into public.installations
     (github_installation_id, account_github_id, account_login,
-     account_type, owner_user_id)
-  values (2001, 1001, 'octocat-test', 'user', v_user)
+     account_type, owner_user_id, repository_selection)
+  values (2001, 1001, 'octocat-test', 'user', v_user, 'selected')
   returning id into v_installation;
+
+  -- Invalid repository selection values must be rejected.
+  begin
+    update public.installations
+    set repository_selection = 'some'
+    where id = v_installation;
+    raise exception 'invalid repository_selection was not rejected';
+  exception when check_violation then
+    null; -- expected
+  end;
 
   insert into public.repositories
     (installation_id, github_repo_id, full_name, is_active, language)

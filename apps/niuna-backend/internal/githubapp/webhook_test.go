@@ -111,7 +111,7 @@ func TestWebhookPingAndUnknownEvent(t *testing.T) {
 
 const installationCreatedBody = `{
   "action": "created",
-  "installation": {"id": 555, "account": {"id": 42, "login": "octo-org", "type": "Organization"}},
+  "installation": {"id": 555, "repository_selection": "all", "account": {"id": 42, "login": "octo-org", "type": "Organization"}},
   "repositories": [
     {"id": 1001, "name": "alpha", "full_name": "octo-org/alpha", "private": false},
     {"id": 1002, "name": "beta", "full_name": "octo-org/beta", "private": true}
@@ -126,8 +126,34 @@ func TestWebhookInstallationCreated(t *testing.T) {
 		t.Fatalf("installation created: %d %v", rec.Code, body)
 	}
 	if len(store.installations) != 1 || len(store.installations[0].Repositories) != 2 ||
-		store.installations[0].Installation.Account.Login != "octo-org" {
+		store.installations[0].Installation.Account.Login != "octo-org" ||
+		store.installations[0].Installation.RepositorySelection != "all" {
 		t.Fatalf("store not called correctly: %+v", store.installations)
+	}
+}
+
+func TestWebhookInstallationRepositoriesSelectionParsing(t *testing.T) {
+	store := &fakeStore{}
+	body := `{
+  "action": "added",
+  "installation": {"id": 555, "repository_selection": "selected",
+    "account": {"id": 42, "login": "octo-org", "type": "Organization"}},
+  "repositories_added": [
+    {"id": 1003, "name": "gamma", "full_name": "octo-org/gamma", "private": false}
+  ],
+  "repositories_removed": [],
+  "repository_selection": "selected",
+  "sender": {"id": 7, "login": "octocat", "type": "User"}
+}`
+	rec, resp := deliver(t, testHandler(store), "installation_repositories", "d1", body, true)
+	if rec.Code != http.StatusAccepted || resp["status"] != "accepted" {
+		t.Fatalf("installation repositories: %d %v", rec.Code, resp)
+	}
+	if len(store.repositories) != 1 ||
+		store.repositories[0].RepositorySelection != "selected" ||
+		store.repositories[0].Installation.RepositorySelection != "selected" ||
+		len(store.repositories[0].Added) != 1 || len(store.repositories[0].Removed) != 0 {
+		t.Fatalf("selection not parsed correctly: %+v", store.repositories)
 	}
 }
 

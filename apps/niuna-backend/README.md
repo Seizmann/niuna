@@ -94,10 +94,10 @@ so redeliveries never double-enqueue or double-count.
 | Event | Handling |
 | --- | --- |
 | `ping` | `202 pong` (works once the secret is set, even without a database). |
-| `installation` created / unsuspend / new_permissions_accepted | Upsert installation + repositories; free plan activates the first 2 repositories. |
+| `installation` created / unsuspend / new_permissions_accepted | Upsert installation + repositories and record `repository_selection`; free plan activates the first 2 repositories. A selected installation whose stored selection was `all` or unknown is reconciled through the GitHub API. |
 | `installation` suspend | Mark suspended; PR/comment work is ignored while suspended. |
 | `installation` deleted | Mark uninstalled, deactivate repositories, cancel queued jobs. Rows are kept for the deletion grace period, not hard-deleted. |
-| `installation_repositories` added / removed | Upsert added repositories (free-limit aware); mark removed ones removed + inactive. |
+| `installation_repositories` added / removed | Upsert added repositories (free-limit aware); mark removed ones removed + inactive. When selection changes `all` -> `selected` (or was unknown), reconcile the complete selected set through `GET /installation/repositories`, because GitHub sends an empty `repositories_removed` for that transition. |
 | `pull_request` opened / reopened / ready_for_review | Enqueue `auto_review` job (IDs only). Draft and bot-authored PRs are ignored. |
 | `pull_request` synchronize | Enqueue `incremental_review` job (IDs only). |
 | `issue_comment` / `pull_request_review_comment` created | If the comment mentions `@rexio-niuna review|explain|summary`, enqueue a `command` job with the comment ID. The comment text is never stored; step 6 re-fetches it and checks author/collaborator permission. |
