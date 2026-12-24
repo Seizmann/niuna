@@ -84,6 +84,27 @@ begin
                    and data_type = 'timestamp with time zone') then
     raise exception 'usage_events.claim_expires_at must be timestamptz';
   end if;
+  if not exists (select 1 from pg_constraint
+                 where conrelid = 'public.usage_events'::regclass
+                   and conname = 'usage_events_status_completed_at_check') then
+    raise exception 'usage_events claim constraint missing';
+  end if;
+  -- Legacy pending rows must have been reconciled by the migration
+  -- into takeover-eligible claims before the constraint validated.
+  if exists (select 1 from public.usage_events
+             where status = 'pending'
+               and (completed_at is not null
+                    or claim_token is null
+                    or claim_expires_at is null)) then
+    raise exception 'pending usage row without claim lease';
+  end if;
+  if exists (select 1 from public.usage_events
+             where status = 'completed'
+               and (completed_at is null
+                    or claim_token is not null
+                    or claim_expires_at is not null)) then
+    raise exception 'completed usage row with claim fields set';
+  end if;
 
   -- LLM config: API key exists only as bytea ciphertext.
   if not exists (select 1 from information_schema.columns
