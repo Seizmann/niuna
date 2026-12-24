@@ -169,3 +169,38 @@ func TestAPIErrorKinds(t *testing.T) {
 		t.Fatalf("expected validation error, got %v", err)
 	}
 }
+
+func TestListInstallationRepositoriesPagination(t *testing.T) {
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/installation/repositories": func(w http.ResponseWriter, r *http.Request) {
+			page := r.URL.Query().Get("page")
+			repos := make([]map[string]any, 0, 100)
+			start := 1
+			count := 100
+			if page == "2" {
+				start = 101
+				count = 1
+			}
+			for i := 0; i < count; i++ {
+				id := start + i
+				repos = append(repos, map[string]any{
+					"id": id, "name": fmt.Sprintf("repo-%d", id),
+					"full_name": fmt.Sprintf("acme/repo-%d", id), "private": false,
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"total_count": 101, "repository_selection": "selected",
+				"repositories": repos,
+			})
+		},
+	})
+	result, err := client.ListInstallationRepositories(context.Background(), 99)
+	if err != nil {
+		t.Fatalf("list installation repositories: %v", err)
+	}
+	if result.Selection != "selected" || result.TotalCount != 101 ||
+		len(result.Repositories) != 101 || result.Repositories[100].FullName != "acme/repo-101" {
+		t.Fatalf("unexpected result: selection=%q total=%d repos=%d",
+			result.Selection, result.TotalCount, len(result.Repositories))
+	}
+}

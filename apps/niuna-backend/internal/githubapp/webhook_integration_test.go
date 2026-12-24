@@ -377,3 +377,258 @@ func TestIntegrationRepositoryActivationPromotion(t *testing.T) {
 		t.Fatalf("paid PR jobs=%d, want 2", got)
 	}
 }
+
+type fakeInstallationRepositories struct {
+	result InstallationRepositories
+	err    error
+	calls  int
+}
+
+func (f *fakeInstallationRepositories) ListInstallationRepositories(
+	_ context.Context, _ int64,
+) (InstallationRepositories, error) {
+	f.calls++
+	return f.result, f.err
+}
+
+// TestIntegrationRepositorySelectionReconciliation covers the live beta
+// failure after PR #9: GitHub sends an empty repositories_removed when
+// repository_selection changes from all to selected, so stale active
+// repositories from the all-repositories install kept the free-plan
+// slots and the only selected repository stayed inactive.
+func TestIntegrationRepositorySelectionReconciliation(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping integration test")
+	}
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, url, 4)
+	if err != nil {
+		t.Fatalf("connect test database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	unique := time.Now().UnixNano()
+	installationID := unique % 1_000_000_000
+	repoBase := installationID * 10
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`delete from public.installations where github_installation_id = $1`,
+			installationID)
+	})
+
+	reconciler := &fakeInstallationRepositories{}
+	handler := NewWebhookHandler(testSecret, "rexio-niuna",
+		NewDBStoreWithReconciler(pool.Pool, reconciler),
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	send := func(event, delivery, body string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/webhooks/github", strings.NewReader(body))
+		req.Header.Set("X-GitHub-Event", event)
+		req.Header.Set("X-GitHub-Delivery", delivery)
+		req.Header.Set("X-Hub-Signature-256", SignatureForTest(testSecret, []byte(body)))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		var decoded map[string]any
+		if err := json.NewDecoder(rec.Body).Decode(&decoded); err != nil {
+			t.Fatalf("%s decode: %v", event, err)
+		}
+		if rec.Code != http.StatusAccepted {
+			t.Fatalf("%s %s: status %d body %v", event, delivery, rec.Code, decoded)
+		}
+		return decoded
+	}
+	repoRef := func(n int64, name string) RepositoryRef {
+		return RepositoryRef{
+			ID: repoBase + n, Name: name,
+			FullName: "octo-org/" + name, Private: false,
+		}
+	}
+	repoJSON := func(n int64, name string) string {
+		return fmt.Sprintf(
+			`{"id":%d,"name":%q,"full_name":"octo-org/%s","private":false}`,
+			repoBase+n, name, name)
+	}
+	assertRepo := func(n int64, wantActive, wantRemoved bool) {
+		t.Helper()
+		var active, removed bool
+		if err := pool.QueryRow(ctx, `
+			select is_active, removed_at is not null
+			from public.repositories where github_repo_id = $1`,
+			repoBase+n).Scan(&active, &removed); err != nil {
+			t.Fatalf("load repository %d: %v", n, err)
+		}
+		if active != wantActive || removed != wantRemoved {
+			t.Fatalf("repository %d active=%v removed=%v, want active=%v removed=%v",
+				n, active, removed, wantActive, wantRemoved)
+		}
+	}
+	assertSelection := func(want string) {
+		t.Helper()
+		var selection string
+		if err := pool.QueryRow(ctx, `
+			select coalesce(repository_selection, '')
+			from public.installations where github_installation_id = $1`,
+			installationID).Scan(&selection); err != nil {
+			t.Fatalf("load repository selection: %v", err)
+		}
+		if selection != want {
+			t.Fatalf("repository_selection=%q, want %q", selection, want)
+		}
+	}
+	repositoriesEvent := func(action, selection, added, removed, delivery string) {
+		t.Helper()
+		body := fmt.Sprintf(`{
+			"action":%q,
+			"installation":{"id":%d,"repository_selection":%q,
+				"account":{"id":%d,"login":"octo-org","type":"Organization"}},
+			"repositories_added":[%s],"repositories_removed":[%s],
+			"repository_selection":%q,
+			"sender":{"id":7,"login":"octocat","type":"User"}}`,
+			action, installationID, selection, installationID+1,
+			added, removed, selection)
+		send("installation_repositories", delivery, body)
+	}
+
+	created := fmt.Sprintf(`{
+		"action":"created",
+		"installation":{"id":%d,"repository_selection":"all",
+			"account":{"id":%d,"login":"octo-org","type":"Organization"}},
+		"repositories":[%s,%s,%s],
+		"sender":{"id":7,"login":"octocat","type":"User"}}`,
+		installationID, installationID+1,
+		repoJSON(1, "alpha"), repoJSON(2, "beta"), repoJSON(3, "gamma"))
+	send("installation", fmt.Sprintf("selection-%d-created", unique), created)
+	assertSelection("all")
+	assertRepo(1, true, false)
+	assertRepo(2, true, false)
+	assertRepo(3, false, false)
+
+	// Live case: all -> selected with empty repositories_removed. The
+	// complete selected set comes from the API, not repositories_added.
+	reconciler.result = InstallationRepositories{
+		Selection: "selected", TotalCount: 1,
+		Repositories: []RepositoryRef{repoRef(3, "gamma")},
+	}
+	repositoriesEvent("added", "selected", repoJSON(3, "gamma"), "",
+		fmt.Sprintf("selection-%d-all-to-selected", unique))
+	if reconciler.calls != 1 {
+		t.Fatalf("reconciler calls=%d, want 1", reconciler.calls)
+	}
+	assertSelection("selected")
+	assertRepo(1, false, true)
+	assertRepo(2, false, true)
+	assertRepo(3, true, false)
+
+	// Normal selected -> selected delta does not need API reconciliation.
+	reconciler.err = fmt.Errorf("must not be called")
+	repositoriesEvent("added", "selected", repoJSON(4, "delta"), repoJSON(3, "gamma"),
+		fmt.Sprintf("selection-%d-selected-delta", unique))
+	if reconciler.calls != 1 {
+		t.Fatalf("selected delta reconciler calls=%d, want still 1", reconciler.calls)
+	}
+	assertSelection("selected")
+	assertRepo(3, false, true)
+	assertRepo(4, true, false)
+
+	// Selected -> all applies the added delta and records the new
+	// selection without breaking free-plan activation.
+	repositoriesEvent("added", "all",
+		repoJSON(5, "epsilon")+","+repoJSON(6, "zeta"), "",
+		fmt.Sprintf("selection-%d-selected-to-all", unique))
+	assertSelection("all")
+	assertRepo(3, false, true)
+	assertRepo(4, true, false)
+	assertRepo(5, true, false)
+	assertRepo(6, false, false)
+
+	// Legacy unknown selection: a selected event reconciles even when
+	// repositories_added and repositories_removed are both empty.
+	if _, err := pool.Exec(ctx, `
+		update public.installations set repository_selection = null
+		where github_installation_id = $1`, installationID); err != nil {
+		t.Fatalf("reset selection to unknown: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		update public.repositories
+		set is_active = false
+		where github_repo_id in ($1, $2)`, repoBase+4, repoBase+5); err != nil {
+		t.Fatalf("deactivate delta/epsilon: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		update public.repositories
+		set is_active = true, removed_at = null
+		where github_repo_id in ($1, $2)`, repoBase+1, repoBase+2); err != nil {
+		t.Fatalf("restore stale active repositories: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		update public.repositories set removed_at = null
+		where github_repo_id = $1`, repoBase+3); err != nil {
+		t.Fatalf("restore gamma: %v", err)
+	}
+	reconciler.err = nil
+	reconciler.result = InstallationRepositories{
+		Selection: "selected", TotalCount: 1,
+		Repositories: []RepositoryRef{repoRef(3, "gamma")},
+	}
+	repositoriesEvent("added", "selected", "", "",
+		fmt.Sprintf("selection-%d-unknown-to-selected", unique))
+	if reconciler.calls != 2 {
+		t.Fatalf("unknown selection reconciler calls=%d, want 2", reconciler.calls)
+	}
+	assertSelection("selected")
+	assertRepo(1, false, true)
+	assertRepo(2, false, true)
+	assertRepo(3, true, false)
+
+	// Legacy live installation heal on PR work: stored selection is
+	// unknown and stale repositories hold both free slots, but the PR
+	// payload reports selected. Reconciliation runs before enqueue.
+	if _, err := pool.Exec(ctx, `
+		update public.installations set repository_selection = null
+		where github_installation_id = $1`, installationID); err != nil {
+		t.Fatalf("reset selection to unknown for PR heal: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		update public.repositories set is_active = false
+		where github_repo_id = $1`, repoBase+3); err != nil {
+		t.Fatalf("deactivate gamma for PR heal: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		update public.repositories
+		set is_active = true, removed_at = null
+		where github_repo_id in ($1, $2)`, repoBase+1, repoBase+2); err != nil {
+		t.Fatalf("restore stale active repositories for PR heal: %v", err)
+	}
+	pr := fmt.Sprintf(`{
+		"action":"opened",
+		"installation":{"id":%d,"repository_selection":"selected"},
+		"repository":%s,
+		"pull_request":{"number":31,"draft":false,
+			"head":{"sha":"0123456789abcdef0123456789abcdef01234567"},
+			"user":{"id":7,"login":"octocat","type":"User"}},
+		"sender":{"id":7,"login":"octocat","type":"User"}}`,
+		installationID, repoJSON(3, "gamma"))
+	resp := send("pull_request", fmt.Sprintf("selection-%d-pr-heal", unique), pr)
+	if resp["status"] != "accepted" {
+		t.Fatalf("PR heal response: %v", resp)
+	}
+	if reconciler.calls != 3 {
+		t.Fatalf("PR heal reconciler calls=%d, want 3", reconciler.calls)
+	}
+	assertSelection("selected")
+	assertRepo(1, false, true)
+	assertRepo(2, false, true)
+	assertRepo(3, true, false)
+	var jobCount int
+	if err := pool.QueryRow(ctx, `
+		select count(*) from public.jobs j
+		join public.installations i on i.id = j.installation_id
+		where i.github_installation_id = $1`, installationID).
+		Scan(&jobCount); err != nil {
+		t.Fatalf("count jobs: %v", err)
+	}
+	if jobCount != 1 {
+		t.Fatalf("PR heal jobs=%d, want 1", jobCount)
+	}
+}

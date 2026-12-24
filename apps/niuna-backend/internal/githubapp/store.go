@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -18,8 +19,20 @@ import (
 // protocol for Supabase's transaction-mode pooler); jsonb writes use
 // string + ::jsonb via jobs.Enqueue.
 type DBStore struct {
-	pool  *pgxpool.Pool
-	queue *jobs.Queue
+	pool       *pgxpool.Pool
+	queue      *jobs.Queue
+	reconciler installationRepositoriesLister
+}
+
+// installationRepositoriesLister is the GitHub API slice used to
+// reconcile repository-selection transitions. GitHub documents that
+// repositories_removed is empty when repository_selection changes from
+// "all" to "selected", and does not guarantee repositories_added is the
+// complete selected set, so the complete set comes from the API.
+type installationRepositoriesLister interface {
+	ListInstallationRepositories(
+		ctx context.Context, installationID int64,
+	) (InstallationRepositories, error)
 }
 
 // NewDBStore builds a DBStore on the given pool.
@@ -27,12 +40,40 @@ func NewDBStore(pool *pgxpool.Pool) *DBStore {
 	return &DBStore{pool: pool, queue: jobs.NewQueue(pool)}
 }
 
+// NewDBStoreWithReconciler builds a DBStore that can reconcile
+// all -> selected installation transitions through the GitHub API.
+func NewDBStoreWithReconciler(
+	pool *pgxpool.Pool, reconciler installationRepositoriesLister,
+) *DBStore {
+	store := NewDBStore(pool)
+	store.reconciler = reconciler
+	return store
+}
+
 var errUnknownInstallation = errors.New("unknown installation")
 
 type installationRow struct {
-	id     string
-	plan   string
-	status string
+	id                          string
+	plan                        string
+	status                      string
+	repositorySelection         string
+	previousRepositorySelection string
+}
+
+const (
+	repositorySelectionAll      = "all"
+	repositorySelectionSelected = "selected"
+)
+
+func normalizeRepositorySelection(selection string) string {
+	switch strings.ToLower(strings.TrimSpace(selection)) {
+	case repositorySelectionAll:
+		return repositorySelectionAll
+	case repositorySelectionSelected:
+		return repositorySelectionSelected
+	default:
+		return ""
+	}
 }
 
 // ApplyInstallation applies an `installation` lifecycle event
@@ -53,6 +94,37 @@ func (s *DBStore) ApplyInstallation(ctx context.Context, ev installationEvent) e
 			status = "suspended"
 		}
 	}
+	selection := normalizeRepositorySelection(ev.Installation.RepositorySelection)
+	if ev.Action == "deleted" || ev.Action == "suspend" {
+		// Do not record a selection transition while suspended or
+		// deleted: the next unsuspend/reinstall must still reconcile
+		// a selected set that may have changed in the meantime.
+		ev.Installation.RepositorySelection = ""
+	} else {
+		ev.Installation.RepositorySelection = selection
+	}
+
+	// An unsuspend/new-permissions event can be the first event that
+	// reveals a selected installation whose stored selection is still
+	// "all" or unknown (legacy rows). Reconcile from the API because
+	// the payload does not carry a complete selected set.
+	var reconciled []RepositoryRef
+	reconcile := false
+	if (ev.Action == "unsuspend" || ev.Action == "new_permissions_accepted") &&
+		selection == repositorySelectionSelected && status == "active" {
+		previous, _, exists, err := s.storedInstallationState(ctx, ev.Installation.ID)
+		if err != nil {
+			return err
+		}
+		if exists && previous != repositorySelectionSelected {
+			reconciled, err = s.fetchSelectedRepositories(ctx, ev.Installation.ID)
+			if err != nil {
+				return err
+			}
+			reconcile = true
+		}
+	}
+
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		inst, err := upsertInstallation(ctx, tx, ev.Installation, status)
 		if err != nil {
@@ -75,6 +147,22 @@ func (s *DBStore) ApplyInstallation(ctx context.Context, ev installationEvent) e
 			}
 			return nil
 		}
+		if reconcile {
+			if err := reconcileRepositorySet(ctx, tx, inst, reconciled); err != nil {
+				return err
+			}
+			return promoteRepositories(ctx, tx, inst, reconciled)
+		}
+		if ev.Action == "created" && selection != "" {
+			// The created payload lists the repositories the
+			// installation can access. Treat it as the complete set
+			// so a reinstall does not leave stale repositories from a
+			// previous selection active.
+			if err := reconcileRepositorySet(ctx, tx, inst, ev.Repositories); err != nil {
+				return err
+			}
+			return promoteRepositories(ctx, tx, inst, ev.Repositories)
+		}
 		if len(ev.Repositories) > 0 {
 			if err := upsertRepositories(ctx, tx, inst, ev.Repositories); err != nil {
 				return err
@@ -94,6 +182,40 @@ func (s *DBStore) ApplyRepositories(ctx context.Context, ev repositoriesEvent) e
 	if ev.Installation.SuspendedAt != nil {
 		status = "suspended"
 	}
+	selection := normalizeRepositorySelection(ev.RepositorySelection)
+	if selection == "" {
+		selection = normalizeRepositorySelection(ev.Installation.RepositorySelection)
+	}
+	if status == "suspended" {
+		// Keep the stored selection unchanged while suspended so the
+		// unsuspend event reconciles any all -> selected transition.
+		ev.Installation.RepositorySelection = ""
+	} else {
+		ev.Installation.RepositorySelection = selection
+	}
+
+	// GitHub documents that repositories_removed is empty when
+	// repository_selection changes from "all" to "selected". It does
+	// not guarantee repositories_added is the complete selected set,
+	// so fetch the complete accessible set from the API whenever the
+	// stored selection is "all" or unknown (legacy installations).
+	var reconciled []RepositoryRef
+	reconcile := false
+	if selection == repositorySelectionSelected && status == "active" {
+		previous, _, exists, err := s.storedInstallationState(ctx, ev.Installation.ID)
+		if err != nil {
+			return err
+		}
+		if (exists || ev.Installation.Account.ID > 0) &&
+			previous != repositorySelectionSelected {
+			reconciled, err = s.fetchSelectedRepositories(ctx, ev.Installation.ID)
+			if err != nil {
+				return err
+			}
+			reconcile = true
+		}
+	}
+
 	return s.inTx(ctx, func(tx pgx.Tx) error {
 		inst, err := upsertInstallation(ctx, tx, ev.Installation, status)
 		if err != nil {
@@ -104,19 +226,18 @@ func (s *DBStore) ApplyRepositories(ctx context.Context, ev repositoriesEvent) e
 			}
 			return err
 		}
+		if reconcile {
+			if err := reconcileRepositorySet(ctx, tx, inst, reconciled); err != nil {
+				return err
+			}
+		}
 		if len(ev.Added) > 0 {
 			if err := upsertRepositories(ctx, tx, inst, ev.Added); err != nil {
 				return err
 			}
 		}
-		for _, repo := range ev.Removed {
-			if _, err := tx.Exec(ctx, `
-				update public.repositories
-				set is_active = false, removed_at = coalesce(removed_at, now())
-				where installation_id = $1 and github_repo_id = $2`,
-				inst.id, repo.ID); err != nil {
-				return fmt.Errorf("mark repository removed: %w", err)
-			}
+		if err := markRepositoriesRemoved(ctx, tx, inst.id, ev.Removed); err != nil {
+			return err
 		}
 		// Selection changes can free capacity (for example, switching
 		// from all repositories to one selected repository). Repositories
@@ -134,6 +255,47 @@ func (s *DBStore) ApplyRepositories(ctx context.Context, ev repositoriesEvent) e
 // with a machine-readable reason; the limit-reached comment for
 // over-limit repositories arrives with plans/limits (step 7).
 func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult, error) {
+	selection := normalizeRepositorySelection(req.Installation.RepositorySelection)
+	req.Installation.RepositorySelection = selection
+	if selection == repositorySelectionSelected &&
+		req.Installation.SuspendedAt == nil {
+		// Heal legacy/stale installations on their next PR or comment:
+		// if GitHub says the installation is now "selected" but the
+		// stored selection is "all" or unknown, the tracked active
+		// repositories may be stale all-repositories leftovers.
+		previous, storedStatus, exists, err := s.storedInstallationState(
+			ctx, req.Installation.ID)
+		if err != nil {
+			return enqueueResult{}, err
+		}
+		if exists && storedStatus != "active" {
+			// Do not record the transition until the installation is
+			// active again and reconciliation can run.
+			req.Installation.RepositorySelection = ""
+		} else if exists && previous != repositorySelectionSelected {
+			reconciled, err := s.fetchSelectedRepositories(ctx, req.Installation.ID)
+			if err != nil {
+				return enqueueResult{}, err
+			}
+			err = s.inTx(ctx, func(tx pgx.Tx) error {
+				inst, err := upsertInstallation(ctx, tx, req.Installation, "active")
+				if err != nil {
+					return err
+				}
+				if err := reconcileRepositorySet(ctx, tx, inst, reconciled); err != nil {
+					return err
+				}
+				return promoteRepositories(ctx, tx, inst, reconciled)
+			})
+			if err != nil {
+				return enqueueResult{}, err
+			}
+		}
+	}
+	if req.Installation.SuspendedAt != nil {
+		req.Installation.RepositorySelection = ""
+	}
+
 	var inst installationRow
 	var repoID string
 	var ignored string
@@ -227,17 +389,29 @@ func upsertInstallation(ctx context.Context, tx pgx.Tx, ref InstallationRef, sta
 	if ref.ID <= 0 {
 		return installationRow{}, fmt.Errorf("installation id must be positive")
 	}
+	selection := normalizeRepositorySelection(ref.RepositorySelection)
 	if ref.Account.ID <= 0 {
 		var row installationRow
 		err := tx.QueryRow(ctx, `
-			select id, plan, status from public.installations
+			select id, plan, status, coalesce(repository_selection, '')
+			from public.installations
 			where github_installation_id = $1 for update`, ref.ID).
-			Scan(&row.id, &row.plan, &row.status)
+			Scan(&row.id, &row.plan, &row.status, &row.repositorySelection)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return installationRow{}, errUnknownInstallation
 		}
 		if err != nil {
 			return installationRow{}, fmt.Errorf("load installation: %w", err)
+		}
+		row.previousRepositorySelection = row.repositorySelection
+		if selection != "" && selection != row.repositorySelection {
+			if _, err := tx.Exec(ctx, `
+				update public.installations
+				set repository_selection = $2
+				where id = $1`, row.id, selection); err != nil {
+				return installationRow{}, fmt.Errorf("update repository selection: %w", err)
+			}
+			row.repositorySelection = selection
 		}
 		return row, nil
 	}
@@ -245,17 +419,30 @@ func upsertInstallation(ctx context.Context, tx pgx.Tx, ref InstallationRef, sta
 	if err != nil {
 		return installationRow{}, err
 	}
+	var previousSelection string
+	err = tx.QueryRow(ctx, `
+		select coalesce(repository_selection, '')
+		from public.installations
+		where github_installation_id = $1 for update`, ref.ID).
+		Scan(&previousSelection)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return installationRow{}, fmt.Errorf("load repository selection: %w", err)
+	}
 	var row installationRow
 	err = tx.QueryRow(ctx, `
 		insert into public.installations
 			(github_installation_id, account_github_id, account_login,
-			 account_type, status, uninstalled_at)
+			 account_type, status, uninstalled_at, repository_selection)
 		values ($1, $2, $3, $4, $5,
-			case when $5 = 'uninstalled' then now() else null end)
+			case when $5 = 'uninstalled' then now() else null end,
+			nullif($6, ''))
 		on conflict (github_installation_id) do update set
 			account_github_id = excluded.account_github_id,
 			account_login = excluded.account_login,
 			account_type = excluded.account_type,
+			repository_selection = coalesce(
+				excluded.repository_selection,
+				public.installations.repository_selection),
 			status = case
 				when public.installations.status = 'blocked'
 					then public.installations.status
@@ -276,18 +463,121 @@ func upsertInstallation(ctx context.Context, tx pgx.Tx, ref InstallationRef, sta
 					and excluded.status = 'active' then now()
 				else public.installations.installed_at
 			end
-		returning id, plan, status`,
-		ref.ID, ref.Account.ID, ref.Account.Login, accountType, status).
-		Scan(&row.id, &row.plan, &row.status)
+		returning id, plan, status, coalesce(repository_selection, '')`,
+		ref.ID, ref.Account.ID, ref.Account.Login, accountType, status, selection).
+		Scan(&row.id, &row.plan, &row.status, &row.repositorySelection)
 	if err != nil {
 		return installationRow{}, fmt.Errorf("upsert installation: %w", err)
 	}
+	row.previousRepositorySelection = previousSelection
 	// Lock the row for repository activation decisions in this tx.
 	if _, err := tx.Exec(ctx,
 		`select id from public.installations where id = $1 for update`, row.id); err != nil {
 		return installationRow{}, fmt.Errorf("lock installation: %w", err)
 	}
 	return row, nil
+}
+
+// storedInstallationState reads the persisted repository selection and
+// status without locking. It decides whether an event must reconcile
+// the selected repository set through the GitHub API before the
+// tracking transaction starts.
+func (s *DBStore) storedInstallationState(
+	ctx context.Context, githubInstallationID int64,
+) (selection, status string, exists bool, err error) {
+	err = s.pool.QueryRow(ctx, `
+		select coalesce(repository_selection, ''), status
+		from public.installations
+		where github_installation_id = $1`, githubInstallationID).
+		Scan(&selection, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, fmt.Errorf("load installation state: %w", err)
+	}
+	return selection, status, true, nil
+}
+
+// fetchSelectedRepositories returns the complete selected set from the
+// GitHub API. The webhook delta alone is not authoritative for an
+// all -> selected transition.
+func (s *DBStore) fetchSelectedRepositories(
+	ctx context.Context, githubInstallationID int64,
+) ([]RepositoryRef, error) {
+	if s.reconciler == nil {
+		return nil, fmt.Errorf(
+			"reconcile repository selection: GitHub API client is not configured")
+	}
+	result, err := s.reconciler.ListInstallationRepositories(ctx, githubInstallationID)
+	if err != nil {
+		return nil, fmt.Errorf("reconcile repository selection: %w", err)
+	}
+	if result.Selection != repositorySelectionSelected {
+		return nil, fmt.Errorf(
+			"reconcile repository selection: GitHub reports selection %q, want %q",
+			result.Selection, repositorySelectionSelected)
+	}
+	return result.Repositories, nil
+}
+
+// reconcileRepositorySet makes the tracked repositories match a
+// complete accessible set: repositories outside the set are marked
+// removed/inactive, repositories inside it are upserted with dashboard
+// settings preserved, and previously active selected repositories keep
+// first claim on free-plan slots.
+func reconcileRepositorySet(
+	ctx context.Context, tx pgx.Tx, inst installationRow, repos []RepositoryRef,
+) error {
+	rows, err := tx.Query(ctx, `
+		select github_repo_id from public.repositories
+		where installation_id = $1 and is_active and removed_at is null`, inst.id)
+	if err != nil {
+		return fmt.Errorf("load active repositories: %w", err)
+	}
+	active := make(map[int64]struct{})
+	for rows.Next() {
+		var repoID int64
+		if err := rows.Scan(&repoID); err != nil {
+			rows.Close()
+			return fmt.Errorf("load active repositories: %w", err)
+		}
+		active[repoID] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("load active repositories: %w", err)
+	}
+	rows.Close()
+
+	ordered := append([]RepositoryRef(nil), repos...)
+	sort.SliceStable(ordered, func(i, j int) bool {
+		_, iActive := active[ordered[i].ID]
+		_, jActive := active[ordered[j].ID]
+		return iActive && !jActive
+	})
+
+	if _, err := tx.Exec(ctx, `
+		update public.repositories
+		set is_active = false, removed_at = coalesce(removed_at, now())
+		where installation_id = $1`, inst.id); err != nil {
+		return fmt.Errorf("mark repositories outside selected set removed: %w", err)
+	}
+	return upsertRepositories(ctx, tx, inst, ordered)
+}
+
+func markRepositoriesRemoved(
+	ctx context.Context, tx pgx.Tx, installationID string, repos []RepositoryRef,
+) error {
+	for _, repo := range repos {
+		if _, err := tx.Exec(ctx, `
+			update public.repositories
+			set is_active = false, removed_at = coalesce(removed_at, now())
+			where installation_id = $1 and github_repo_id = $2`,
+			installationID, repo.ID); err != nil {
+			return fmt.Errorf("mark repository removed: %w", err)
+		}
+	}
+	return nil
 }
 
 func normalizeAccountType(t string) (string, error) {

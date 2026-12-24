@@ -33,6 +33,9 @@ type Account struct {
 type InstallationRef struct {
 	ID      int64   `json:"id"`
 	Account Account `json:"account"`
+	// RepositorySelection is "all" or "selected" when GitHub includes it
+	// on the installation object. It is routing metadata only.
+	RepositorySelection string `json:"repository_selection"`
 	// SuspendedAt is set when the installation is suspended.
 	SuspendedAt *string `json:"suspended_at"`
 }
@@ -66,6 +69,9 @@ type repositoriesEvent struct {
 	Installation InstallationRef
 	Added        []RepositoryRef
 	Removed      []RepositoryRef
+	// RepositorySelection is the top-level repository_selection field on
+	// installation_repositories payloads: "all" or "selected".
+	RepositorySelection string
 }
 
 // jobRequest is an async review/command job to enqueue. Payload carries
@@ -148,9 +154,14 @@ type payload struct {
 	Repositories []RepositoryRef `json:"repositories"`
 	Added        []RepositoryRef `json:"repositories_added"`
 	Removed      []RepositoryRef `json:"repositories_removed"`
-	Repository   RepositoryRef   `json:"repository"`
-	Sender       Sender          `json:"sender"`
-	PullRequest  *struct {
+	// RepositorySelection is present on installation_repositories
+	// payloads. GitHub documents that repositories_removed is empty when
+	// it changes from "all" to "selected", so the store must reconcile
+	// the selected set instead of trusting the removed list.
+	RepositorySelection string        `json:"repository_selection"`
+	Repository          RepositoryRef `json:"repository"`
+	Sender              Sender        `json:"sender"`
+	PullRequest         *struct {
 		Number int  `json:"number"`
 		Draft  bool `json:"draft"`
 		Head   struct {
@@ -265,6 +276,7 @@ func (h *WebhookHandler) route(ctx context.Context, event, deliveryID string, p 
 		err := h.store.ApplyRepositories(ctx, repositoriesEvent{
 			Action: p.Action, Installation: p.Installation,
 			Added: p.Added, Removed: p.Removed,
+			RepositorySelection: p.RepositorySelection,
 		})
 		return "accepted", nil, err
 	case "pull_request":

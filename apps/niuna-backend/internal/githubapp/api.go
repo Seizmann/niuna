@@ -377,3 +377,78 @@ func (c *Client) CompleteCheckRun(ctx context.Context, installationID int64, rep
 		},
 	}, nil)
 }
+
+// InstallationRepositories is the complete set of repositories an
+// installation can access, as reported by GitHub. RepositorySelection
+// is "all" or "selected".
+type InstallationRepositories struct {
+	Selection    string
+	TotalCount   int
+	Repositories []RepositoryRef
+}
+
+// maxInstallationRepositories caps API reconciliation. A partial list
+// must never be treated as the complete selected set, because every
+// tracked repository outside the set is marked removed.
+const maxInstallationRepositories = 10000
+
+// ListInstallationRepositories returns every repository accessible to
+// the installation, following pagination. It is used to reconcile
+// all -> selected transitions: GitHub documents that
+// repositories_removed is empty for that transition, and does not
+// guarantee repositories_added is the complete selected set.
+func (c *Client) ListInstallationRepositories(
+	ctx context.Context, installationID int64,
+) (InstallationRepositories, error) {
+	var result InstallationRepositories
+	seen := make(map[int64]struct{})
+	for page := 1; ; page++ {
+		var raw struct {
+			TotalCount          int             `json:"total_count"`
+			RepositorySelection string          `json:"repository_selection"`
+			Repositories        []RepositoryRef `json:"repositories"`
+		}
+		path := fmt.Sprintf("/installation/repositories?per_page=100&page=%d", page)
+		if err := c.do(ctx, installationID, "list installation repositories",
+			http.MethodGet, path, nil, &raw); err != nil {
+			return InstallationRepositories{}, err
+		}
+		if raw.TotalCount < 0 || raw.TotalCount > maxInstallationRepositories {
+			return InstallationRepositories{}, fmt.Errorf(
+				"list installation repositories: total_count %d exceeds reconciliation cap %d",
+				raw.TotalCount, maxInstallationRepositories)
+		}
+		selection := normalizeRepositorySelection(raw.RepositorySelection)
+		if page == 1 {
+			result.Selection = selection
+			result.TotalCount = raw.TotalCount
+		} else if selection != result.Selection || raw.TotalCount != result.TotalCount {
+			return InstallationRepositories{}, fmt.Errorf(
+				"list installation repositories: installation changed during pagination")
+		}
+		for _, repo := range raw.Repositories {
+			if repo.ID <= 0 || repo.FullName == "" {
+				continue
+			}
+			if _, duplicate := seen[repo.ID]; duplicate {
+				continue
+			}
+			seen[repo.ID] = struct{}{}
+			result.Repositories = append(result.Repositories, repo)
+		}
+		if len(result.Repositories) >= result.TotalCount {
+			break
+		}
+		if len(raw.Repositories) == 0 {
+			return InstallationRepositories{}, fmt.Errorf(
+				"list installation repositories: incomplete list (%d of %d)",
+				len(result.Repositories), result.TotalCount)
+		}
+	}
+	if len(result.Repositories) != result.TotalCount {
+		return InstallationRepositories{}, fmt.Errorf(
+			"list installation repositories: incomplete list (%d of %d)",
+			len(result.Repositories), result.TotalCount)
+	}
+	return result, nil
+}

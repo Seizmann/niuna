@@ -115,9 +115,12 @@ func run() error {
 	}
 	var webhookHandler http.Handler
 	if pool != nil {
+		store := githubapp.NewDBStore(pool.Pool)
+		if ghClient != nil {
+			store = githubapp.NewDBStoreWithReconciler(pool.Pool, ghClient)
+		}
 		webhookHandler = githubapp.NewWebhookHandler(
-			cfg.GitHubWebhookSecret, cfg.GitHubAppSlug,
-			githubapp.NewDBStore(pool.Pool), logger)
+			cfg.GitHubWebhookSecret, cfg.GitHubAppSlug, store, logger)
 	} else {
 		webhookHandler = githubapp.NewWebhookHandler(
 			cfg.GitHubWebhookSecret, cfg.GitHubAppSlug, nil, logger)
