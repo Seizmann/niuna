@@ -190,7 +190,8 @@ Each step lands as its own branch and pull request with human review.
 - [x] **7a. Plans and limits enforcement** — race-safe usage limits,
   cycle reset, limit comments
 - [ ] **7b. Billing** — paid plan with the chosen payment provider
-- [ ] **8. Website** — landing, pricing, GitHub sign-in, dashboard, docs
+- [ ] **8. Website** — 8a landing + dashboard UI per Figma design (mock data);
+  8b GitHub sign-in, live dashboard data, docs
 - [ ] **9. Admin app** — installations, usage, revenue/cost, blocking
 - [ ] **10. Beta** on the maintainer's own repositories
 - [ ] **11. Public launch**
