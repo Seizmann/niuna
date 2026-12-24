@@ -222,11 +222,7 @@ type prFileJSON struct {
 func toPRFiles(raw []prFileJSON) []PRFile {
 	files := make([]PRFile, 0, len(raw))
 	for _, f := range raw {
-		files = append(files, PRFile{
-			Filename: f.Filename, PreviousFilename: f.PreviousFilename,
-			Status: f.Status, Additions: f.Additions, Deletions: f.Deletions,
-			Changes: f.Changes, Patch: f.Patch,
-		})
+		files = append(files, PRFile(f))
 	}
 	return files
 }

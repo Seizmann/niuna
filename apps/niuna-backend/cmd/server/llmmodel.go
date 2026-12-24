@@ -128,7 +128,7 @@ func llmModelAdd(ctx context.Context, pool *db.Pool, args []string, stdin io.Rea
 	}
 
 	var id string
-	err = pool.Pool.QueryRow(ctx, `
+	err = pool.QueryRow(ctx, `
 		insert into public.llm_models
 			(tier, label, base_url, model, api_key_encrypted, priority,
 			 temperature, max_output_tokens, timeout_seconds)
@@ -160,7 +160,7 @@ func llmModelList(ctx context.Context, pool *db.Pool, args []string) int {
 		queryArgs = append(queryArgs, *tier)
 	}
 	query += ` order by tier, priority, created_at`
-	rows, err := pool.Pool.Query(ctx, query, queryArgs...)
+	rows, err := pool.Query(ctx, query, queryArgs...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "list llm models:", err)
 		return 1
@@ -203,7 +203,7 @@ func llmModelSetEnabled(ctx context.Context, pool *db.Pool, args []string, enabl
 		fmt.Fprintln(os.Stderr, "--id is required")
 		return 2
 	}
-	tag, err := pool.Pool.Exec(ctx,
+	tag, err := pool.Exec(ctx,
 		`update public.llm_models set enabled = $2 where id = $1`,
 		strings.TrimSpace(*id), enabled)
 	if err != nil {
