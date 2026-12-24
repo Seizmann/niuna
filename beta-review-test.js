@@ -11,3 +11,5 @@ export function average(values) {
 export function isAdmin(user) {
   return user.role == "admin";
 }
+
+// Beta trigger commit after selecting only this repository.
