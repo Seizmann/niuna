@@ -159,14 +159,19 @@ func (q *Queue) Enqueue(ctx context.Context, params EnqueueParams) (Job, bool, e
 		runAfter = time.Now()
 	}
 
+	// The pool uses pgx's simple query protocol for Supabase's
+	// transaction-mode pooler (see internal/db). Under that protocol a
+	// raw []byte argument is sent as a bytea hex literal, which the
+	// jsonb payload column rejects — pass the payload as string with an
+	// explicit ::jsonb cast instead.
 	row := q.pool.QueryRow(ctx, `
 		insert into public.jobs
 			(type, installation_id, repository_id, payload, dedupe_key,
 			 max_attempts, run_after)
-		values ($1, $2, $3, $4, $5, $6, $7)
+		values ($1, $2, $3, $4::jsonb, $5, $6, $7)
 		on conflict (dedupe_key) do nothing
 		returning `+jobColumns,
-		params.Type, params.InstallationID, params.RepositoryID, payload,
+		params.Type, params.InstallationID, params.RepositoryID, string(payload),
 		params.DedupeKey, maxAttempts, runAfter)
 	job, err := scanJob(row)
 	if errors.Is(err, pgx.ErrNoRows) && params.DedupeKey != nil {

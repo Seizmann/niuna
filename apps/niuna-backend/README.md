@@ -44,7 +44,7 @@ server, never committed. See the root `.env.example` for all names.
 | --- | --- | --- |
 | `APP_ENV` | `development` | `development`, `test`, or `production`. Production requires `DATABASE_URL`. |
 | `PORT` | `8080` | HTTP listen port. |
-| `DATABASE_URL` | — | Supabase Postgres connection string. Optional in development (server starts, `/readyz` reports not-ready). |
+| `DATABASE_URL` | — | Supabase Postgres connection string. In production use the **transaction-mode pooler** URL (port 6543), not the direct connection; the pool forces pgx's simple query protocol for that pooler (see `internal/db`). Optional in development (server starts, `/readyz` reports not-ready). |
 | `DATABASE_MAX_CONNS` | `10` | pgx pool cap (1–100). |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error`. |
 | `WORKER_ENABLED` | `false` | Starts the job worker. Off until real handlers land (steps 4–5). Requires `DATABASE_URL`. |
@@ -78,7 +78,10 @@ go test -race ./...
 ```
 
 Integration tests run against real PostgreSQL when `TEST_DATABASE_URL`
-is set (migrations from `supabase/migrations/` must be applied first);
+is set (migrations from `supabase/migrations/` must be applied first).
+They connect through `internal/db.Connect`, the exact production pool
+configuration (simple query protocol for the transaction-mode pooler),
+so pooler-only failures are caught in CI;
 they are skipped otherwise. CI runs them in the "Integration tests
 against real PostgreSQL" job.
 

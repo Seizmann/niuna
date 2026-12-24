@@ -9,25 +9,36 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/db"
 )
 
 // Integration tests against real PostgreSQL with the step 2 migrations
 // applied. Gated by TEST_DATABASE_URL; the "Integration tests against
 // real PostgreSQL" CI job sets it after applying migrations.
-func testQueue(t *testing.T) (*Queue, *pgxpool.Pool) {
+//
+// The pool is built via db.Connect — the exact production configuration,
+// including pgx's simple query protocol for Supabase's transaction-mode
+// pooler. Testing through a default pgxpool would use the extended
+// protocol and miss pooler-only failures such as []byte arguments being
+// sent as bytea literals to jsonb columns.
+func testQueue(t *testing.T) (*Queue, *db.Pool) {
 	t.Helper()
 	url := os.Getenv("TEST_DATABASE_URL")
 	if url == "" {
 		t.Skip("TEST_DATABASE_URL not set; skipping integration test")
 	}
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, url)
+	pool, err := db.Connect(ctx, url, 4)
 	if err != nil {
 		t.Fatalf("connect test database: %v", err)
 	}
 	t.Cleanup(pool.Close)
-	return NewQueue(pool), pool
+	if mode := pool.Config().ConnConfig.DefaultQueryExecMode; mode != pgx.QueryExecModeSimpleProtocol {
+		t.Fatalf("expected simple query protocol (production pooler config), got %v", mode)
+	}
+	return NewQueue(pool.Pool), pool
 }
 
 func uniqueKey(t *testing.T, label string) *string {
@@ -36,7 +47,7 @@ func uniqueKey(t *testing.T, label string) *string {
 	return &key
 }
 
-func cleanupJobs(t *testing.T, pool *pgxpool.Pool, dedupeKey *string) {
+func cleanupJobs(t *testing.T, pool *db.Pool, dedupeKey *string) {
 	t.Helper()
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(),
@@ -57,6 +68,13 @@ func TestIntegrationEnqueueClaimComplete(t *testing.T) {
 	})
 	if err != nil || !created {
 		t.Fatalf("enqueue: created=%v err=%v", created, err)
+	}
+	// The jsonb payload must round-trip through the simple protocol.
+	var roundTrip struct {
+		PRNumber int `json:"pr_number"`
+	}
+	if err := json.Unmarshal(job.Payload, &roundTrip); err != nil || roundTrip.PRNumber != 42 {
+		t.Fatalf("payload round-trip: payload=%s err=%v", job.Payload, err)
 	}
 
 	// Duplicate enqueue with the same dedupe key returns the same job.

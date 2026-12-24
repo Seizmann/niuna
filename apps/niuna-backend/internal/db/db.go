@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -32,6 +33,15 @@ func Connect(ctx context.Context, databaseURL string, maxConns int32) (*Pool, er
 	cfg.MaxConnIdleTime = 5 * time.Minute
 	cfg.HealthCheckPeriod = 30 * time.Second
 	cfg.ConnConfig.ConnectTimeout = 5 * time.Second
+	// Production DATABASE_URL is Supabase's transaction-mode pooler,
+	// which does not support server-side prepared statements; pgx's
+	// default statement caching would fail there even though it works
+	// against a direct Postgres connection in CI. The simple query
+	// protocol avoids prepared statements entirely. Note the trade-off:
+	// under simple protocol a raw []byte argument is sent as a bytea
+	// hex literal, so jsonb writes must pass string + an explicit
+	// ::jsonb cast (see jobs.Enqueue).
+	cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeSimpleProtocol
 
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
