@@ -382,12 +382,19 @@ type fakeInstallationRepositories struct {
 	result InstallationRepositories
 	err    error
 	calls  int
+	// onList runs during the API fetch, before the tracking
+	// transaction starts, to simulate a concurrent webhook changing
+	// the installation state in that gap.
+	onList func()
 }
 
 func (f *fakeInstallationRepositories) ListInstallationRepositories(
 	_ context.Context, _ int64,
 ) (InstallationRepositories, error) {
 	f.calls++
+	if f.onList != nil {
+		f.onList()
+	}
 	return f.result, f.err
 }
 
@@ -506,11 +513,16 @@ func TestIntegrationRepositorySelectionReconciliation(t *testing.T) {
 
 	// Live case: all -> selected with empty repositories_removed. The
 	// complete selected set comes from the API, not repositories_added.
+	// The webhook delta deliberately contradicts the API set (alpha
+	// added, gamma removed): when reconciling, only the authoritative
+	// API set may be applied, so alpha must stay removed and gamma
+	// must stay active.
 	reconciler.result = InstallationRepositories{
 		Selection: "selected", TotalCount: 1,
 		Repositories: []RepositoryRef{repoRef(3, "gamma")},
 	}
-	repositoriesEvent("added", "selected", repoJSON(3, "gamma"), "",
+	repositoriesEvent("added", "selected",
+		repoJSON(1, "alpha")+","+repoJSON(3, "gamma"), repoJSON(3, "gamma"),
 		fmt.Sprintf("selection-%d-all-to-selected", unique))
 	if reconciler.calls != 1 {
 		t.Fatalf("reconciler calls=%d, want 1", reconciler.calls)
@@ -541,6 +553,42 @@ func TestIntegrationRepositorySelectionReconciliation(t *testing.T) {
 	assertRepo(4, true, false)
 	assertRepo(5, true, false)
 	assertRepo(6, false, false)
+
+	// Reconciliation race: while the complete selected set is being
+	// fetched, a newer webhook applies a different selected set
+	// (delta only). The fetched snapshot is stale, so the event must
+	// be skipped instead of overwriting the newer state.
+	reconciler.err = nil
+	reconciler.result = InstallationRepositories{
+		Selection: "selected", TotalCount: 1,
+		Repositories: []RepositoryRef{repoRef(3, "gamma")},
+	}
+	reconciler.onList = func() {
+		if _, err := pool.Exec(ctx, `
+			update public.installations
+			set repository_selection = 'selected'
+			where github_installation_id = $1`, installationID); err != nil {
+			t.Fatalf("apply newer selection during fetch: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `
+			update public.repositories
+			set is_active = false, removed_at = now()
+			where github_repo_id in ($1, $2, $3)`,
+			repoBase+3, repoBase+5, repoBase+6); err != nil {
+			t.Fatalf("apply newer selected set during fetch: %v", err)
+		}
+	}
+	repositoriesEvent("added", "selected", repoJSON(3, "gamma"), "",
+		fmt.Sprintf("selection-%d-stale-reconcile", unique))
+	reconciler.onList = nil
+	if reconciler.calls != 2 {
+		t.Fatalf("stale reconcile calls=%d, want 2", reconciler.calls)
+	}
+	assertSelection("selected")
+	assertRepo(3, false, true)
+	assertRepo(4, true, false)
+	assertRepo(5, false, true)
+	assertRepo(6, false, true)
 
 	// Legacy unknown selection: a selected event reconciles even when
 	// repositories_added and repositories_removed are both empty.
@@ -573,8 +621,8 @@ func TestIntegrationRepositorySelectionReconciliation(t *testing.T) {
 	}
 	repositoriesEvent("added", "selected", "", "",
 		fmt.Sprintf("selection-%d-unknown-to-selected", unique))
-	if reconciler.calls != 2 {
-		t.Fatalf("unknown selection reconciler calls=%d, want 2", reconciler.calls)
+	if reconciler.calls != 3 {
+		t.Fatalf("unknown selection reconciler calls=%d, want 3", reconciler.calls)
 	}
 	assertSelection("selected")
 	assertRepo(1, false, true)
@@ -613,8 +661,8 @@ func TestIntegrationRepositorySelectionReconciliation(t *testing.T) {
 	if resp["status"] != "accepted" {
 		t.Fatalf("PR heal response: %v", resp)
 	}
-	if reconciler.calls != 3 {
-		t.Fatalf("PR heal reconciler calls=%d, want 3", reconciler.calls)
+	if reconciler.calls != 4 {
+		t.Fatalf("PR heal reconciler calls=%d, want 4", reconciler.calls)
 	}
 	assertSelection("selected")
 	assertRepo(1, false, true)
