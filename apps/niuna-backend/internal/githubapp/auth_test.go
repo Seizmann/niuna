@@ -108,7 +108,7 @@ func TestInstallationTokenExchangeAndCache(t *testing.T) {
 			t.Errorf("missing bearer JWT")
 		}
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprintf(w, `{"token":"ghs_test_token","expires_at":%q}`,
+		_, _ = fmt.Fprintf(w, `{"token":"ghs_test_token","expires_at":%q}`,
 			fixed.Add(time.Hour).Format(time.RFC3339))
 	}))
 	defer server.Close()
@@ -135,7 +135,7 @@ func TestInstallationTokenErrorDoesNotLeak(t *testing.T) {
 	_, pemText := testPrivateKeyPEM(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusUnauthorized)
-		fmt.Fprint(w, `{"message":"Bad credentials"}`)
+		_, _ = fmt.Fprint(w, `{"message":"Bad credentials"}`)
 	}))
 	defer server.Close()
 	client, err := NewClient(999, pemText, ClientOptions{BaseURL: server.URL})

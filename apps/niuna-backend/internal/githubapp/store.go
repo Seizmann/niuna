@@ -335,7 +335,7 @@ func upsertRepositories(ctx context.Context, tx pgx.Tx, inst installationRow, re
 				inst.id, repo.ID, repo.FullName, repo.Private, active); err != nil {
 				return fmt.Errorf("update repository: %w", err)
 			}
-			if active && !(existingActive && !existingRemoved) {
+			if active && (!existingActive || existingRemoved) {
 				activeCount++
 			}
 		case errors.Is(err, pgx.ErrNoRows):
