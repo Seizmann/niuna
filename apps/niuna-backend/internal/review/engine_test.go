@@ -29,8 +29,11 @@ type fakeGitHub struct {
 	summaryBodies []string
 	updatedIDs    []int64
 	inlineCount   int
+	inlineBodies  []string
 	checkCreated  bool
 	checkDone     string // conclusion
+	checkTitle    string
+	checkSummary  string
 	nextCommentID int64
 }
 
@@ -61,14 +64,19 @@ func (f *fakeGitHub) UpdateIssueComment(_ context.Context, _ int64, _ string, co
 }
 func (f *fakeGitHub) CreateReview(_ context.Context, _ int64, _ string, _ int, _ string, comments []githubapp.InlineComment) error {
 	f.inlineCount += len(comments)
+	for _, comment := range comments {
+		f.inlineBodies = append(f.inlineBodies, comment.Body)
+	}
 	return f.reviewErr
 }
 func (f *fakeGitHub) CreateCheckRun(context.Context, int64, string, string) (githubapp.CheckRun, error) {
 	f.checkCreated = true
 	return githubapp.CheckRun{ID: 55}, nil
 }
-func (f *fakeGitHub) CompleteCheckRun(_ context.Context, _ int64, _ string, _ int64, conclusion, _, _ string) error {
+func (f *fakeGitHub) CompleteCheckRun(_ context.Context, _ int64, _ string, _ int64, conclusion, title, summary string) error {
 	f.checkDone = conclusion
+	f.checkTitle = title
+	f.checkSummary = summary
 	return nil
 }
 
@@ -224,6 +232,13 @@ func TestEngineAutoReviewFlow(t *testing.T) {
 	}
 	if len(gh.summaryBodies) != 1 || !strings.Contains(gh.summaryBodies[0], "Adds caching") {
 		t.Fatalf("summary = %v", gh.summaryBodies)
+	}
+	publicOutput := strings.Join(append([]string{gh.summaryBodies[0], gh.checkTitle, gh.checkSummary}, gh.inlineBodies...), "\n")
+	if strings.Contains(publicOutput, "free-model") || strings.Contains(publicOutput, "model:") {
+		t.Fatalf("public GitHub output must not expose the configured model:\n%s", publicOutput)
+	}
+	if !strings.Contains(gh.summaryBodies[0], "[RexiO Niuna](https://niuna.rexio.pro)") {
+		t.Fatalf("summary footer missing public site link:\n%s", gh.summaryBodies[0])
 	}
 	if !gh.checkCreated || gh.checkDone != "success" {
 		t.Fatalf("check created=%v done=%q", gh.checkCreated, gh.checkDone)

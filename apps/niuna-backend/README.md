@@ -171,8 +171,10 @@ code above is ready for it. In order:
    repo setting (English default, Bangla option).
 5. Post inline comments as one `COMMENT` review (never approve /
    request changes), then create or edit-in-place the single summary
-   comment. A 422 on inline anchors drops inline comments and lists
-   findings in the summary instead.
+   comment. The summary footer links https://niuna.rexio.pro and never
+   exposes the configured model name/ID; public check-run output does
+   not expose it either. A 422 on inline anchors drops inline comments
+   and lists findings in the summary instead.
 6. Complete the "RexiO Niuna" check run: `success` for a completed
    review, `neutral` for skipped/failed — the bot never blocks a
    merge. Record review state + one usage event (idempotent on the

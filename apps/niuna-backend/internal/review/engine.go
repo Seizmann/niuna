@@ -213,7 +213,7 @@ func (e *Engine) Handle(ctx context.Context, job jobs.Job) error {
 	summary := RenderSummary(SummaryInput{
 		Language: rctx.Language, Result: result, Diff: diff,
 		Incremental: incremental, FallbackFullReview: fallback,
-		HeadSHA: pr.HeadSHA, Plan: rctx.Plan, Model: model,
+		HeadSHA: pr.HeadSHA, Plan: rctx.Plan,
 		InlinePosted: inlinePosted,
 	})
 	commentID, err := e.upsertSummary(ctx, installationID, repo, payload.PRNumber,
@@ -256,8 +256,8 @@ func (e *Engine) Handle(ctx context.Context, job jobs.Job) error {
 // structured output. Provider errors, timeouts, and malformed JSON
 // (after one repair retry on the same model) fall through to the next
 // model. All models failing returns an error for the job retry path;
-// no comment is posted. The succeeding model name is returned for
-// summary/metadata (never the key).
+// no comment is posted. The succeeding model name is returned only for
+// internal metadata/logging, never for public GitHub output (never the key).
 func (e *Engine) runModel(ctx context.Context, rctx Context, pr githubapp.PullRequest, diff PreparedDiff, incremental bool) (Result, string, error) {
 	if len(diff.Files) == 0 {
 		summary := "This change only touches files Niuna does not review (lockfiles, generated code, binaries, or ignored paths), so there is nothing to review."

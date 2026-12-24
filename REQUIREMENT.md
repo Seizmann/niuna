@@ -166,6 +166,12 @@ Markers used in this document:
   - **DEFAULT** Severity levels: Critical, Warning, Suggestion.
   - **DEFAULT** The summary comment is edited in place on re-review
     instead of posting a new summary each time.
+  - **DECISION** (Sijan, 2026-12-24) Public GitHub output (summary
+    and inline comments, review body, and check runs) never exposes
+    the configured AI model name/ID. The summary footer instead links
+    the public site, https://niuna.rexio.pro, with a short marketing
+    line. Model names may still be recorded internally for usage,
+    cost, and admin purposes.
   - **DEFAULT** The bot never quotes secrets, tokens, or credentials
     found in a diff; it reports their presence without the value.
 

@@ -18,14 +18,13 @@ type SummaryInput struct {
 	FallbackFullReview bool
 	HeadSHA            string
 	Plan               string
-	Model              string
 	InlinePosted       bool
 }
 
 // RenderSummary renders the single summary comment. It discloses partial
 // reviews (skipped files by name, capped list), severity counts, and a
-// footer with plan/model. No internal secrets; model name is config the
-// owner chose to expose for transparency.
+// marketing footer linking the public site. Model names/IDs are internal
+// configuration and must never appear in public GitHub output.
 func RenderSummary(input SummaryInput) string {
 	bn := input.Language == "bn"
 	critical, warning, suggestion := SeverityCounts(input.Result.Findings)
@@ -144,8 +143,13 @@ func RenderSummary(input SummaryInput) string {
 	if len(sha) > 7 {
 		sha = sha[:7]
 	}
-	fmt.Fprintf(&b, "\n---\n<sub>Reviewed commit `%s` · plan: %s · model: %s · RexiO Niuna only comments; it never approves or requests changes.</sub>\n",
-		sha, input.Plan, input.Model)
+	if bn {
+		fmt.Fprintf(&b, "\n---\n<sub>Reviewed commit `%s` · plan: %s · [RexiO Niuna](https://niuna.rexio.pro) দিয়ে review করা হয়েছে — AI code review, শুধু comment করে; কখনো approve বা changes request করে না।</sub>\n",
+			sha, input.Plan)
+	} else {
+		fmt.Fprintf(&b, "\n---\n<sub>Reviewed commit `%s` · plan: %s · Reviewed by [RexiO Niuna](https://niuna.rexio.pro) — AI code review that only comments; it never approves or requests changes.</sub>\n",
+			sha, input.Plan)
+	}
 	return b.String()
 }
 
