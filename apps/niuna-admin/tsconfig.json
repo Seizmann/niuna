@@ -1,0 +1,14 @@
+{
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "noUncheckedIndexedAccess": true,
+    "types": [
+      "vite/client"
+    ]
+  },
+  "extends": "../../packages/config/tsconfig.base.json",
+  "include": [
+    "src",
+    "vite.config.ts"
+  ]
+}
