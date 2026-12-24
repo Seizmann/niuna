@@ -1132,4 +1132,132 @@ func TestIntegrationRepositorySelectionReconciliationRetry(t *testing.T) {
 	if jobCount() != 0 {
 		t.Fatalf("PR removed jobs=%d, want 0", jobCount())
 	}
+
+	// Freshly selected work must not be dropped by the removed
+	// early return: the first snapshot is missing the PR repository
+	// (gamma), but a concurrent selection change lands after that
+	// snapshot is applied and selects gamma again. The trigger
+	// simulates the concurrent webhook committing right after
+	// reconciliation marks gamma removed; revalidation must detect
+	// the changed installation state, retry with a fresh snapshot
+	// that includes gamma, and enqueue the work.
+	resetState("", "active")
+	startCalls = reconciler.calls
+	reconciler.resultQueue = []InstallationRepositories{
+		selectedSet(repoRef(4, "delta")),
+		selectedSet(repoRef(3, "gamma"), repoRef(4, "delta")),
+	}
+	concurrentFn := fmt.Sprintf("niuna_test_concurrent_%d", unique)
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		create function public.%s() returns trigger
+		language plpgsql as $$
+		begin
+			if NEW.github_repo_id = %d
+			   and NEW.removed_at is not null then
+				update public.installations
+				set account_login = 'concurrent-selection'
+				where github_installation_id = %d
+				  and account_login <> 'concurrent-selection';
+				-- A real concurrent reselection commits in its
+				-- own transaction and also bumps
+				-- installations.updated_at; inside this
+				-- transaction now() is unchanged, so the
+				-- repository row carries the proof instead.
+				update public.repositories
+				set removed_at = null
+				where github_repo_id = %d;
+			end if;
+			return NEW;
+		end $$`, concurrentFn, repoBase+3, installationID,
+		repoBase+3)); err != nil {
+		t.Fatalf("create concurrent-selection trigger function: %v", err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		create trigger %s after update on public.repositories
+		for each row execute function public.%s()`,
+		concurrentFn, concurrentFn)); err != nil {
+		t.Fatalf("create concurrent-selection trigger: %v", err)
+	}
+	dropConcurrentTrigger := func() {
+		_, _ = pool.Exec(context.Background(), fmt.Sprintf(
+			`drop trigger if exists %s on public.repositories`,
+			concurrentFn))
+		_, _ = pool.Exec(context.Background(), fmt.Sprintf(
+			`drop function if exists public.%s()`, concurrentFn))
+	}
+	t.Cleanup(dropConcurrentTrigger)
+	code, resp = prEvent(fmt.Sprintf("retry-%d-pr-reselected", unique))
+	dropConcurrentTrigger()
+	if code != http.StatusAccepted || resp["status"] != "accepted" {
+		t.Fatalf("PR reselected status=%d resp=%v, want accepted", code, resp)
+	}
+	if reconciler.calls != startCalls+2 {
+		t.Fatalf("PR reselected calls=%d, want %d",
+			reconciler.calls, startCalls+2)
+	}
+	assertRepo(1, false, true)
+	assertRepo(3, true, false)
+	assertRepo(4, true, false)
+	if jobCount() != 1 {
+		t.Fatalf("PR reselected jobs=%d, want 1", jobCount())
+	}
+
+	// Persistent revalidation mismatch: every applied snapshot is
+	// immediately superseded, so the bounded attempts exhaust and
+	// the webhook fails retryably with no job and no false
+	// repository_removed acknowledgement.
+	resetState("", "active")
+	startCalls = reconciler.calls
+	reconciler.result = selectedSet(repoRef(4, "delta"))
+	persistentFn := fmt.Sprintf("niuna_test_persistent_%d", unique)
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		create function public.%s() returns trigger
+		language plpgsql as $$
+		begin
+			if NEW.github_repo_id = %d
+			   and NEW.removed_at is not null then
+				update public.installations
+				set account_login =
+					'concurrent-' ||
+					floor(random() * 1000000000)::bigint::text
+				where github_installation_id = %d;
+				update public.repositories
+				set removed_at = null
+				where github_repo_id = %d;
+			end if;
+			return NEW;
+		end $$`, persistentFn, repoBase+3, installationID,
+		repoBase+3)); err != nil {
+		t.Fatalf("create persistent-mismatch trigger function: %v", err)
+	}
+	if _, err := pool.Exec(ctx, fmt.Sprintf(`
+		create trigger %s after update on public.repositories
+		for each row execute function public.%s()`,
+		persistentFn, persistentFn)); err != nil {
+		t.Fatalf("create persistent-mismatch trigger: %v", err)
+	}
+	dropPersistentTrigger := func() {
+		_, _ = pool.Exec(context.Background(), fmt.Sprintf(
+			`drop trigger if exists %s on public.repositories`,
+			persistentFn))
+		_, _ = pool.Exec(context.Background(), fmt.Sprintf(
+			`drop function if exists public.%s()`, persistentFn))
+	}
+	t.Cleanup(dropPersistentTrigger)
+	code, _ = prEvent(fmt.Sprintf("retry-%d-pr-reselected-persistent", unique))
+	dropPersistentTrigger()
+	if code != http.StatusInternalServerError {
+		t.Fatalf("PR reselected persistent status=%d, want 500", code)
+	}
+	if reconciler.calls != startCalls+maxSelectedReconciliationAttempts {
+		t.Fatalf("PR reselected persistent calls=%d, want %d",
+			reconciler.calls, startCalls+maxSelectedReconciliationAttempts)
+	}
+	// The trigger cleared removed_at on every attempt, simulating
+	// a reselection superseding each snapshot; promotion then
+	// reactivates gamma into the free slot.
+	assertRepo(3, true, false)
+	if jobCount() != 0 {
+		t.Fatalf("PR reselected persistent jobs=%d, want 0", jobCount())
+	}
 }

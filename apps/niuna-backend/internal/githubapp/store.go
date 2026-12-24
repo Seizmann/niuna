@@ -501,6 +501,7 @@ func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult
 			if err != nil {
 				return enqueueResult{}, err
 			}
+			var appliedState reconciliationExpectation
 			err = s.inTx(ctx, func(tx pgx.Tx) error {
 				if err := lockInstallationTx(
 					ctx, tx, req.Installation.ID); err != nil {
@@ -518,6 +519,21 @@ func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult
 					// silently drop this work.
 					return errStaleReconciliation
 				}
+				// Capture the installation state this snapshot is
+				// applied against, after recording the selected
+				// transition. If the repository is missing from
+				// the set, this state is revalidated before the
+				// work is ignored as removed: a concurrent
+				// webhook may select the repository again after
+				// this transaction commits, and the early return
+				// must not skip the recheck the enqueue
+				// transaction would have done.
+				state, err := currentInstallationStateTx(
+					ctx, tx, req.Installation.ID)
+				if err != nil {
+					return err
+				}
+				appliedState = state
 				if err := reconcileRepositorySet(ctx, tx, inst, reconciled); err != nil {
 					return err
 				}
@@ -530,9 +546,27 @@ func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult
 				return enqueueResult{}, err
 			}
 			if !repositoryInSet(reconciled, req.Repository.ID) {
-				// The fresh complete set proves this repository
-				// is no longer selected. Ignore without letting
-				// the enqueue transaction resurrect it.
+				proven, err := s.repositoryRemovalStillProven(
+					ctx, req.Installation.ID, req.Repository.ID,
+					appliedState)
+				if err != nil {
+					return enqueueResult{}, err
+				}
+				if !proven {
+					// The installation changed after the
+					// snapshot was applied, so the missing
+					// repository may have been selected
+					// again. Retry with a fresh snapshot
+					// instead of acknowledging freshly
+					// selected work as ignored. Exhausting
+					// the attempt budget returns a retryable
+					// error below, never a silent drop.
+					continue
+				}
+				// The fresh complete set, revalidated against
+				// current state, proves this repository is no
+				// longer selected. Ignore without letting the
+				// enqueue transaction resurrect it.
 				return enqueueResult{
 					Ignored: true, Reason: "repository_removed",
 				}, nil
@@ -768,6 +802,84 @@ func (s *DBStore) storedInstallationState(
 			fmt.Errorf("load installation state: %w", err)
 	}
 	return selection, status, updatedAt, true, nil
+}
+
+// currentInstallationStateTx reads the installation state inside an
+// existing tracking transaction, in the same shape as a
+// reconciliation expectation.
+func currentInstallationStateTx(
+	ctx context.Context, tx pgx.Tx, githubInstallationID int64,
+) (reconciliationExpectation, error) {
+	var state reconciliationExpectation
+	err := tx.QueryRow(ctx, `
+		select coalesce(repository_selection, ''), status, updated_at
+		from public.installations
+		where github_installation_id = $1`, githubInstallationID).
+		Scan(&state.selection, &state.status, &state.updatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return reconciliationExpectation{}, nil
+	}
+	if err != nil {
+		return reconciliationExpectation{},
+			fmt.Errorf("load installation state: %w", err)
+	}
+	state.exists = true
+	return state, nil
+}
+
+// repositoryRemovalStillProven revalidates, under the per-installation
+// advisory lock, that the state a reconciled snapshot was applied
+// against is still current before PR/comment work is ignored as
+// repository_removed. A concurrent webhook that changed the selection
+// again (installation selection/status/updated_at or existence), or
+// that selected the repository again without touching the installation
+// row (repository row no longer removed), makes the snapshot proof
+// stale: the caller retries with a fresh snapshot instead of dropping
+// freshly selected work.
+func (s *DBStore) repositoryRemovalStillProven(
+	ctx context.Context, githubInstallationID, githubRepoID int64,
+	applied reconciliationExpectation,
+) (bool, error) {
+	proven := false
+	err := s.inTx(ctx, func(tx pgx.Tx) error {
+		if err := lockInstallationTx(ctx, tx, githubInstallationID); err != nil {
+			return err
+		}
+		current, err := currentInstallationStateTx(
+			ctx, tx, githubInstallationID)
+		if err != nil {
+			return err
+		}
+		if current.exists != applied.exists ||
+			current.selection != applied.selection ||
+			current.status != applied.status ||
+			!current.updatedAt.Equal(applied.updatedAt) {
+			return nil
+		}
+		var removed bool
+		err = tx.QueryRow(ctx, `
+			select r.removed_at is not null
+			from public.repositories r
+			join public.installations i on i.id = r.installation_id
+			where i.github_installation_id = $1
+			  and r.github_repo_id = $2`,
+			githubInstallationID, githubRepoID).Scan(&removed)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Never tracked and absent from the complete
+			// selected set: removal is still proven.
+			proven = true
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("load repository for removal recheck: %w", err)
+		}
+		proven = removed
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return proven, nil
 }
 
 // fetchSelectedRepositories returns the complete selected set from the
