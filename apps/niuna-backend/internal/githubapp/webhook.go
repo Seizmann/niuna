@@ -229,8 +229,14 @@ func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	h.logger.Info("webhook handled",
-		"event", event, "action", p.Action, "delivery", deliveryID, "result", status)
+	logAttrs := []any{
+		"event", event, "action", p.Action, "delivery", deliveryID, "result", status,
+	}
+	if reason, ok := result["reason"].(string); ok && reason != "" {
+		// Machine-readable routing reason only; never payload content.
+		logAttrs = append(logAttrs, "reason", reason)
+	}
+	h.logger.Info("webhook handled", logAttrs...)
 	resp := map[string]any{"status": status, "event": event}
 	if p.Action != "" {
 		resp["action"] = p.Action
