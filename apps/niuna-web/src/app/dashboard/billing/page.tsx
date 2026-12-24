@@ -8,6 +8,11 @@ export default function BillingPage() {
   const { usage, invoices } = dashboardData;
   return (
     <>
+      <p className="limit-note" style={{ marginTop: 0 }} role="note">
+        <b>Demo data</b>
+        Billing is not connected yet. The plan, payment method, and invoices below are sample
+        content for design preview — no charges have been made.
+      </p>
       <div className="two-col">
         <section className="panel" aria-labelledby="current-plan">
           <p className="panel-sub" id="current-plan">Current plan</p>
