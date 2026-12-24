@@ -127,6 +127,9 @@ type fakeStore struct {
 	// usage claim state by delivery ID, mirroring usage_events.status.
 	usageStatus map[string]string
 	usageModel  map[string]string
+	claimToken  map[string]string
+	claimExpiry map[string]time.Time
+	claimSeq    int
 	// one-shot failure injection for partial-failure retry tests.
 	finalizeErrOnce      error
 	markCompletedErrOnce error
@@ -147,6 +150,12 @@ func (f *fakeStore) ensureUsageMaps() {
 	if f.usageModel == nil {
 		f.usageModel = map[string]string{}
 	}
+	if f.claimToken == nil {
+		f.claimToken = map[string]string{}
+	}
+	if f.claimExpiry == nil {
+		f.claimExpiry = map[string]time.Time{}
+	}
 }
 
 func (f *fakeStore) finalizeUsage(usageKind, deliveryID, modelName string) {
@@ -159,17 +168,23 @@ func (f *fakeStore) finalizeUsage(usageKind, deliveryID, modelName string) {
 	}
 	f.usageStatus[deliveryID] = UsageCompleted
 	f.usageModel[deliveryID] = modelName
+	delete(f.claimToken, deliveryID)
+	delete(f.claimExpiry, deliveryID)
 	f.usage = append(f.usage, usageKind+":"+deliveryID+":"+modelName)
 	f.usageKind = usageKind
 }
 
-func (f *fakeStore) MarkCompleted(_ context.Context, _ Context, _ int, _ string, _ int64, usageKind, deliveryID, modelName string) error {
+func (f *fakeStore) MarkCompleted(_ context.Context, _ Context, _ int, _ string, _ int64, usageKind, deliveryID, modelName, claimToken string) error {
 	if f.markCompletedErrOnce != nil {
 		err := f.markCompletedErrOnce
 		f.markCompletedErrOnce = nil
 		return err
 	}
 	f.ensureUsageMaps()
+	if f.usageStatus[deliveryID] == UsagePending &&
+		f.claimToken[deliveryID] != claimToken {
+		return ErrUsageClaimLost
+	}
 	already := f.usageStatus[deliveryID] == UsageCompleted
 	f.finalizeUsage(usageKind, deliveryID, modelName)
 	if !already {
@@ -184,27 +199,55 @@ func (f *fakeStore) UsageStatus(_ context.Context, deliveryID string) (string, e
 	f.ensureUsageMaps()
 	return f.usageStatus[deliveryID], nil
 }
-func (f *fakeStore) ClaimUsage(_ context.Context, _ Context, _ int, _ string, deliveryID string) (string, error) {
+func (f *fakeStore) ClaimUsage(_ context.Context, _ Context, _ int, _ string, deliveryID string) (UsageClaim, error) {
 	f.ensureUsageMaps()
-	if status, ok := f.usageStatus[deliveryID]; ok {
-		return status, nil
+	if f.usageStatus[deliveryID] == UsageCompleted {
+		return UsageClaim{Status: UsageCompleted}, nil
 	}
+	if f.usageStatus[deliveryID] == UsagePending &&
+		f.claimExpiry[deliveryID].After(time.Now()) {
+		return UsageClaim{}, ErrUsageClaimHeld
+	}
+	f.claimSeq++
+	token := fmt.Sprintf("claim-%d", f.claimSeq)
 	f.usageStatus[deliveryID] = UsagePending
-	return UsagePending, nil
+	f.claimToken[deliveryID] = token
+	f.claimExpiry[deliveryID] = time.Now().Add(UsageClaimLease)
+	return UsageClaim{Status: UsagePending, Token: token}, nil
 }
-func (f *fakeStore) ReleaseUsageClaim(_ context.Context, deliveryID string) error {
+func (f *fakeStore) RenewUsageClaim(_ context.Context, deliveryID, claimToken string) error {
 	f.ensureUsageMaps()
-	if f.usageStatus[deliveryID] == UsagePending {
+	if f.usageStatus[deliveryID] != UsagePending ||
+		f.claimToken[deliveryID] != claimToken {
+		return ErrUsageClaimLost
+	}
+	f.claimExpiry[deliveryID] = time.Now().Add(UsageClaimLease)
+	return nil
+}
+func (f *fakeStore) ReleaseUsageClaim(_ context.Context, deliveryID, claimToken string) error {
+	f.ensureUsageMaps()
+	if f.usageStatus[deliveryID] == UsagePending &&
+		f.claimToken[deliveryID] == claimToken {
 		delete(f.usageStatus, deliveryID)
 		delete(f.usageModel, deliveryID)
+		delete(f.claimToken, deliveryID)
+		delete(f.claimExpiry, deliveryID)
 	}
 	return nil
 }
-func (f *fakeStore) FinalizeUsage(_ context.Context, _ Context, _ int, usageKind, deliveryID, modelName string) error {
+func (f *fakeStore) FinalizeUsage(_ context.Context, _ Context, _ int, usageKind, deliveryID, modelName, claimToken string) error {
 	if f.finalizeErrOnce != nil {
 		err := f.finalizeErrOnce
 		f.finalizeErrOnce = nil
 		return err
+	}
+	f.ensureUsageMaps()
+	if f.usageStatus[deliveryID] == UsageCompleted {
+		return nil
+	}
+	if f.usageStatus[deliveryID] != UsagePending ||
+		f.claimToken[deliveryID] != claimToken {
+		return ErrUsageClaimLost
 	}
 	f.finalizeUsage(usageKind, deliveryID, modelName)
 	return nil

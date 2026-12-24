@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/githubapp"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/jobs"
@@ -192,60 +193,110 @@ func (e *Engine) HandleCommand(ctx context.Context, job jobs.Job) error {
 		if pr.State != "open" || pr.Draft || pr.AuthorBot {
 			return e.postCommandStatus(ctx, installationID, repo, payload, rctx, pr)
 		}
-		claimed, err := e.claimCommandUsage(ctx, rctx, payload)
+		claim, err := e.claimCommandUsage(ctx, rctx, payload)
 		if err != nil {
 			return err
 		}
-		if !claimed {
+		if claim.Status == UsageCompleted {
 			log.Info("command skipped: delivery already completed")
 			return nil
 		}
+		ctx, stopHeartbeat := e.withClaimHeartbeat(ctx, payload.DeliveryID, claim.Token)
+		defer stopHeartbeat()
 		// Force a fresh full review of the current head, even when this
 		// SHA was already reviewed. Usage counts as command_review and
 		// is finalized by MarkCompleted with the review state.
-		return e.handleReview(ctx, job, reviewOptions{
+		err = e.handleReview(ctx, job, reviewOptions{
 			forceFull: true, usageKind: usageKindForCommand(CommandReview),
-			command: true,
+			command: true, claimToken: claim.Token,
 		})
+		if err != nil {
+			// Execution has stopped; releasing our own claim lets
+			// the job retry claim immediately instead of waiting
+			// for lease expiry. Marker recovery still prevents
+			// duplicate output/count. A crash skips this and the
+			// lease expiry governs takeover.
+			e.releaseCommandClaim(context.WithoutCancel(ctx),
+				payload.DeliveryID, claim.Token)
+		}
+		return err
 	case CommandSummary, CommandExplain:
 		if pr.State != "open" {
 			return e.postCommandStatus(ctx, installationID, repo, payload, rctx, pr)
 		}
-		claimed, err := e.claimCommandUsage(ctx, rctx, payload)
+		claim, err := e.claimCommandUsage(ctx, rctx, payload)
 		if err != nil {
 			return err
 		}
-		if !claimed {
+		if claim.Status == UsageCompleted {
 			log.Info("command skipped: delivery already completed")
 			return nil
 		}
+		ctx, stopHeartbeat := e.withClaimHeartbeat(ctx, payload.DeliveryID, claim.Token)
+		defer stopHeartbeat()
 		// Summary/explain are allowed on draft and bot-authored PRs:
 		// they describe the change, they do not review it.
-		return e.runDescribeCommand(ctx, payload, rctx, pr, comment)
+		err = e.runDescribeCommand(ctx, payload, rctx, pr, comment, claim.Token)
+		if err != nil {
+			e.releaseCommandClaim(context.WithoutCancel(ctx),
+				payload.DeliveryID, claim.Token)
+		}
+		return err
 	default:
 		log.Warn("command skipped: unknown command value")
 		return nil
 	}
 }
 
-// claimCommandUsage claims the delivery ID with a pending usage row
-// before model/GitHub side effects. It reports false when the delivery
-// already completed (skip everything); a pending row from an earlier
-// crashed/failed attempt is resumed, not double-counted.
-func (e *Engine) claimCommandUsage(ctx context.Context, rctx Context, payload jobPayload) (bool, error) {
-	status, err := e.Store.ClaimUsage(ctx, rctx, payload.PRNumber,
+// claimCommandUsage exclusively claims the delivery ID with a pending
+// usage row before model/GitHub side effects. The returned owner token
+// must guard every finalize/release. A live claim owned by another
+// worker returns ErrUsageClaimHeld so this job retries with backoff
+// and performs no side effects; an expired lease is taken over
+// atomically and marker recovery prevents duplicate output/count.
+func (e *Engine) claimCommandUsage(ctx context.Context, rctx Context, payload jobPayload) (UsageClaim, error) {
+	return e.Store.ClaimUsage(ctx, rctx, payload.PRNumber,
 		usageKindForCommand(payload.Command), payload.DeliveryID)
-	if err != nil {
-		return false, err
-	}
-	return status != UsageCompleted, nil
 }
 
-// releaseCommandClaim best-effort removes a pending claim when a
-// command permanently did not run, so it never counts. Transient
-// failures keep the pending claim for the retry to resume.
-func (e *Engine) releaseCommandClaim(ctx context.Context, deliveryID string) {
-	if err := e.Store.ReleaseUsageClaim(ctx, deliveryID); err != nil {
+// withClaimHeartbeat renews the owner's lease while the command
+// executes, so a live owner is never taken over however long the
+// model/GitHub work takes. If renewal proves ownership was lost, the
+// execution context is cancelled to stop further side effects; the
+// token-guarded finalize/release then also refuse to act.
+func (e *Engine) withClaimHeartbeat(ctx context.Context, deliveryID, claimToken string) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(UsageClaimLease / 3)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := e.Store.RenewUsageClaim(ctx, deliveryID, claimToken); err != nil {
+					e.logger().Warn("command usage claim renewal failed; stopping execution", "error", err)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return ctx, func() {
+		close(done)
+		cancel()
+	}
+}
+
+// releaseCommandClaim best-effort removes the owner's pending claim
+// when a command permanently did not run, so it never counts.
+// Transient failures keep the pending claim; its lease expiry lets a
+// retry take over and resume.
+func (e *Engine) releaseCommandClaim(ctx context.Context, deliveryID, claimToken string) {
+	if err := e.Store.ReleaseUsageClaim(ctx, deliveryID, claimToken); err != nil {
 		e.logger().Warn("release command usage claim failed", "error", err)
 	}
 }
@@ -330,7 +381,7 @@ type CommandResult struct {
 // pipeline, caps, rules context, and model fallback as reviews, but
 // the output is one distinct marker comment edited in place on repeat
 // (the review summary comment and its findings are never clobbered).
-func (e *Engine) runDescribeCommand(ctx context.Context, payload jobPayload, rctx Context, pr githubapp.PullRequest, comment githubapp.Comment) error {
+func (e *Engine) runDescribeCommand(ctx context.Context, payload jobPayload, rctx Context, pr githubapp.PullRequest, comment githubapp.Comment, claimToken string) error {
 	installationID := payload.GitHubInstallationID
 	repo := rctx.RepoFullName
 	log := e.logger().With("command", payload.Command, "repo", repo, "pr", payload.PRNumber)
@@ -342,13 +393,13 @@ func (e *Engine) runDescribeCommand(ctx context.Context, payload jobPayload, rct
 		payload.PRNumber, payload.DeliveryID); err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("command skipped: comments not accessible", "error", err)
-			e.releaseCommandClaim(ctx, payload.DeliveryID)
+			e.releaseCommandClaim(ctx, payload.DeliveryID, claimToken)
 			return nil
 		}
 		return err
 	} else if found {
 		if err := e.Store.FinalizeUsage(ctx, rctx, payload.PRNumber,
-			usageKindForCommand(payload.Command), payload.DeliveryID, ""); err != nil {
+			usageKindForCommand(payload.Command), payload.DeliveryID, "", claimToken); err != nil {
 			return err
 		}
 		log.Info("command completed: finalized previously posted output")
@@ -359,7 +410,7 @@ func (e *Engine) runDescribeCommand(ctx context.Context, payload jobPayload, rct
 	if err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("command skipped: diff not accessible", "error", err)
-			e.releaseCommandClaim(ctx, payload.DeliveryID)
+			e.releaseCommandClaim(ctx, payload.DeliveryID, claimToken)
 			return nil
 		}
 		return err
@@ -404,7 +455,7 @@ func (e *Engine) runDescribeCommand(ctx context.Context, payload jobPayload, rct
 		payload.PRNumber, payload.Command, payload.DeliveryID, body); err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("command comment not postable; skipping", "error", err)
-			e.releaseCommandClaim(ctx, payload.DeliveryID)
+			e.releaseCommandClaim(ctx, payload.DeliveryID, claimToken)
 			return nil
 		}
 		// Keep the pending claim: if the post actually landed, the
@@ -412,7 +463,7 @@ func (e *Engine) runDescribeCommand(ctx context.Context, payload jobPayload, rct
 		return err
 	}
 	if err := e.Store.FinalizeUsage(ctx, rctx, payload.PRNumber,
-		usageKindForCommand(payload.Command), payload.DeliveryID, model); err != nil {
+		usageKindForCommand(payload.Command), payload.DeliveryID, model, claimToken); err != nil {
 		// Keep the pending claim; the retry finalizes from the
 		// delivery marker without repeating model or comment work.
 		return err

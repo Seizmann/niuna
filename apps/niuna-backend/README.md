@@ -217,8 +217,13 @@ review-comment file/line context are used in memory only.
   idempotent on the webhook delivery ID; limit enforcement is step 7.
   The delivery is first claimed as a `pending` usage row (not counted)
   before model/GitHub side effects and finalized to `completed` only
-  after output is posted. A retry that finds the delivery completed
-  skips entirely; a retry that finds output already posted (hidden
+  after output is posted. The claim is exclusive: one worker wins the
+  owner-token lease, renews it while executing, and only that token may
+  finalize or release. A concurrent attempt that finds a live claim
+  retries with backoff and performs no side effects; an expired lease
+  (crashed owner) is taken over atomically. A retry that finds the
+  delivery completed skips entirely; a retry that finds output already
+  posted (hidden
   delivery marker in the comment) only finalizes usage, so partial
   failures never double-count or repeat the model call. Help/status
   replies carry the same marker, so their retries do not re-post.

@@ -198,10 +198,13 @@ Markers used in this document:
   triggering comment is re-fetched by ID (body never stored); an
   `explain` question and review-comment file/line context are used in
   memory only. Command execution is idempotent per webhook delivery:
-  the delivery is claimed as pending usage before side effects and
+  the delivery is claimed as pending usage before side effects under
+  an exclusive owner-token lease (renewed while executing, atomically
+  takeable after expiry; only the owner may finalize or release) and
   finalized to completed (counted) only after output is posted, so
-  job retries never double-count, repeat the model call after
-  completion, or double-post help/status/output comments.
+  concurrent workers and job retries never double-count, repeat the
+  model call after completion, or double-post help/status/output
+  comments.
 
 ### Failure behavior
 

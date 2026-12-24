@@ -3,8 +3,10 @@ package review
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -124,12 +126,12 @@ func TestIntegrationReviewStoreAndModels(t *testing.T) {
 		t.Fatalf("mark running: %v", err)
 	}
 	if err := store.MarkCompleted(ctx, rctx, 7, headSHA, 4242,
-		"auto_review", delivery, "model--primary"); err != nil {
+		"auto_review", delivery, "model--primary", ""); err != nil {
 		t.Fatalf("mark completed: %v", err)
 	}
 	// Idempotent usage: same delivery again must not double-count.
 	if err := store.MarkCompleted(ctx, rctx, 7, headSHA, 4242,
-		"auto_review", delivery, "model--primary"); err != nil {
+		"auto_review", delivery, "model--primary", ""); err != nil {
 		t.Fatalf("mark completed again: %v", err)
 	}
 	var usageCount int
@@ -147,9 +149,28 @@ func TestIntegrationReviewStoreAndModels(t *testing.T) {
 	// Command usage claim/finalize: pending is not counted, finalize
 	// counts exactly once, and a completed delivery stays completed.
 	commandDelivery := fmt.Sprintf("command-delivery-%d", unique)
-	status, err := store.ClaimUsage(ctx, rctx, 7, "command_summary", commandDelivery)
-	if err != nil || status != UsagePending {
-		t.Fatalf("claim command usage = %q, %v", status, err)
+	claim, err := store.ClaimUsage(ctx, rctx, 7, "command_summary", commandDelivery)
+	if err != nil || claim.Status != UsagePending || claim.Token == "" {
+		t.Fatalf("claim command usage = %+v, %v", claim, err)
+	}
+	// A second claimant while the lease is live is held, not owner.
+	if _, err := store.ClaimUsage(ctx, rctx, 7,
+		"command_summary", commandDelivery); !errors.Is(err, ErrUsageClaimHeld) {
+		t.Fatalf("concurrent claim err = %v, want ErrUsageClaimHeld", err)
+	}
+	// A non-owner token can neither finalize nor release the claim.
+	if err := store.FinalizeUsage(ctx, rctx, 7,
+		"command_summary", commandDelivery, "model--primary",
+		"not-the-owner"); !errors.Is(err, ErrUsageClaimLost) {
+		t.Fatalf("non-owner finalize err = %v, want ErrUsageClaimLost", err)
+	}
+	if err := store.ReleaseUsageClaim(ctx, commandDelivery,
+		"not-the-owner"); err != nil {
+		t.Fatalf("non-owner release: %v", err)
+	}
+	if status, err := store.UsageStatus(ctx, commandDelivery); err != nil ||
+		status != UsagePending {
+		t.Fatalf("claim after non-owner attempts = %q, %v", status, err)
 	}
 	if status, err := store.UsageStatus(ctx, commandDelivery); err != nil || status != UsagePending {
 		t.Fatalf("pending usage status = %q, %v", status, err)
@@ -167,15 +188,18 @@ func TestIntegrationReviewStoreAndModels(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		if err := store.FinalizeUsage(ctx, rctx, 7,
-			"command_summary", commandDelivery, "model--primary"); err != nil {
+			"command_summary", commandDelivery, "model--primary",
+			claim.Token); err != nil {
 			t.Fatalf("finalize command usage %d: %v", i, err)
 		}
 	}
-	if status, err := store.ClaimUsage(ctx, rctx, 7, "command_summary", commandDelivery); err != nil || status != UsageCompleted {
-		t.Fatalf("claim completed delivery = %q, %v", status, err)
+	if done, err := store.ClaimUsage(ctx, rctx, 7,
+		"command_summary", commandDelivery); err != nil ||
+		done.Status != UsageCompleted || done.Token != "" {
+		t.Fatalf("claim completed delivery = %+v, %v", done, err)
 	}
 	// Releasing must never delete a completed row.
-	if err := store.ReleaseUsageClaim(ctx, commandDelivery); err != nil {
+	if err := store.ReleaseUsageClaim(ctx, commandDelivery, claim.Token); err != nil {
 		t.Fatalf("release completed claim: %v", err)
 	}
 	var commandUsage int
@@ -193,14 +217,84 @@ func TestIntegrationReviewStoreAndModels(t *testing.T) {
 	// Releasing a pending claim removes it so a failed/skipped command
 	// never counts and can be claimed again by a later delivery retry.
 	releasedDelivery := fmt.Sprintf("command-released-%d", unique)
-	if _, err := store.ClaimUsage(ctx, rctx, 7, "command_explain", releasedDelivery); err != nil {
+	releasedClaim, err := store.ClaimUsage(ctx, rctx, 7, "command_explain", releasedDelivery)
+	if err != nil {
 		t.Fatalf("claim released delivery: %v", err)
 	}
-	if err := store.ReleaseUsageClaim(ctx, releasedDelivery); err != nil {
+	if err := store.ReleaseUsageClaim(ctx, releasedDelivery, releasedClaim.Token); err != nil {
 		t.Fatalf("release pending claim: %v", err)
 	}
 	if status, err := store.UsageStatus(ctx, releasedDelivery); err != nil || status != "" {
 		t.Fatalf("released usage status = %q, %v", status, err)
+	}
+
+	// Exclusive claim under concurrency: exactly one winner, every
+	// other claimant held. After the lease expires a takeover wins
+	// atomically, and the stale owner can no longer renew, finalize,
+	// or release.
+	raceDelivery := fmt.Sprintf("command-race-%d", unique)
+	const claimants = 8
+	claims := make([]UsageClaim, claimants)
+	claimErrs := make([]error, claimants)
+	var wg sync.WaitGroup
+	for i := 0; i < claimants; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			claims[i], claimErrs[i] = store.ClaimUsage(ctx, rctx, 7,
+				"command_review", raceDelivery)
+		}(i)
+	}
+	wg.Wait()
+	var winner UsageClaim
+	winners, held := 0, 0
+	for i := range claims {
+		switch {
+		case claimErrs[i] == nil && claims[i].Token != "":
+			winners++
+			winner = claims[i]
+		case errors.Is(claimErrs[i], ErrUsageClaimHeld):
+			held++
+		default:
+			t.Fatalf("claimant %d = %+v, %v", i, claims[i], claimErrs[i])
+		}
+	}
+	if winners != 1 || held != claimants-1 {
+		t.Fatalf("concurrent claims winners=%d held=%d, want 1/%d",
+			winners, held, claimants-1)
+	}
+	if err := store.RenewUsageClaim(ctx, raceDelivery, winner.Token); err != nil {
+		t.Fatalf("owner renew: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		update public.usage_events
+		set claim_expires_at = now() - interval '1 second'
+		where github_delivery_id = $1`, raceDelivery); err != nil {
+		t.Fatalf("expire claim lease: %v", err)
+	}
+	takeover, err := store.ClaimUsage(ctx, rctx, 7, "command_review", raceDelivery)
+	if err != nil || takeover.Token == "" || takeover.Token == winner.Token {
+		t.Fatalf("expired-lease takeover = %+v, %v", takeover, err)
+	}
+	if err := store.RenewUsageClaim(ctx, raceDelivery,
+		winner.Token); !errors.Is(err, ErrUsageClaimLost) {
+		t.Fatalf("stale owner renew err = %v, want ErrUsageClaimLost", err)
+	}
+	if err := store.FinalizeUsage(ctx, rctx, 7, "command_review",
+		raceDelivery, "model--primary",
+		winner.Token); !errors.Is(err, ErrUsageClaimLost) {
+		t.Fatalf("stale owner finalize err = %v, want ErrUsageClaimLost", err)
+	}
+	if err := store.ReleaseUsageClaim(ctx, raceDelivery, winner.Token); err != nil {
+		t.Fatalf("stale owner release: %v", err)
+	}
+	if status, err := store.UsageStatus(ctx, raceDelivery); err != nil ||
+		status != UsagePending {
+		t.Fatalf("takeover claim after stale attempts = %q, %v", status, err)
+	}
+	if err := store.FinalizeUsage(ctx, rctx, 7, "command_review",
+		raceDelivery, "model--primary", takeover.Token); err != nil {
+		t.Fatalf("takeover finalize: %v", err)
 	}
 
 	rctx, err = store.LoadContext(ctx, installationGitHubID, repoGitHubID, 7)

@@ -86,8 +86,10 @@ type reviewOptions struct {
 	forceFull bool
 	usageKind string
 	// command marks a review-command run whose delivery ID was
-	// claimed as pending usage before execution.
-	command bool
+	// claimed as pending usage before execution; claimToken is the
+	// exclusive owner token guarding finalize/release.
+	command    bool
+	claimToken string
 }
 
 // Handle processes one auto/incremental review job.
@@ -119,7 +121,7 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 	if errors.Is(err, ErrUnknownContext) {
 		log.Warn("review skipped: installation or repository not tracked")
 		if opts.command {
-			e.releaseCommandClaim(ctx, payload.DeliveryID)
+			e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
 		}
 		return nil
 	}
@@ -131,7 +133,7 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		log.Info("review skipped: installation or repository inactive",
 			"installation_status", rctx.InstallationStatus)
 		if opts.command {
-			e.releaseCommandClaim(ctx, payload.DeliveryID)
+			e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
 		}
 		return nil
 	}
@@ -146,7 +148,7 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("review skipped: pull request not accessible", "error", err)
 			if opts.command {
-				e.releaseCommandClaim(ctx, payload.DeliveryID)
+				e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
 			}
 			return nil
 		}
@@ -161,7 +163,7 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 			_ = e.Store.MarkSkipped(ctx, rctx, payload.PRNumber, pr.HeadSHA)
 		}
 		if opts.command {
-			e.releaseCommandClaim(ctx, payload.DeliveryID)
+			e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
 		}
 		return nil
 	}
@@ -176,7 +178,7 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		if err != nil {
 			if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 				log.Warn("review skipped: comments not accessible", "error", err)
-				e.releaseCommandClaim(ctx, payload.DeliveryID)
+				e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
 				return nil
 			}
 			return err
@@ -187,7 +189,7 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 				headSHA = pr.HeadSHA
 			}
 			if err := e.Store.MarkCompleted(ctx, rctx, payload.PRNumber, headSHA,
-				existing.ID, opts.usageKind, payload.DeliveryID, ""); err != nil {
+				existing.ID, opts.usageKind, payload.DeliveryID, "", opts.claimToken); err != nil {
 				return err
 			}
 			log.Info("review command completed: finalized previously posted summary",
@@ -226,7 +228,7 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("review skipped: diff not accessible", "error", err)
 			if opts.command {
-				e.releaseCommandClaim(ctx, payload.DeliveryID)
+				e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
 			}
 			return nil
 		}
@@ -298,7 +300,7 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("summary comment not postable; skipping", "error", err)
 			if opts.command {
-				e.releaseCommandClaim(ctx, payload.DeliveryID)
+				e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
 			}
 			_ = e.Store.MarkSkipped(ctx, rctx, payload.PRNumber, pr.HeadSHA)
 			e.completeCheck(ctx, log, installationID, repo, checkRun, "neutral",
@@ -317,7 +319,7 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		}
 	}
 	if err := e.Store.MarkCompleted(ctx, rctx, payload.PRNumber, pr.HeadSHA,
-		commentID, usageKind, payload.DeliveryID, model); err != nil {
+		commentID, usageKind, payload.DeliveryID, model, opts.claimToken); err != nil {
 		return err
 	}
 	critical, warning, suggestion := SeverityCounts(result.Findings)

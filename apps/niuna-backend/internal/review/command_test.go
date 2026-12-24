@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/githubapp"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/jobs"
@@ -506,6 +507,42 @@ func TestCommandCompletedDeliverySkipsBeforeGitHub(t *testing.T) {
 	if len(gh.createdBodies) != 0 || len(store.usage) != 0 {
 		t.Fatalf("completed delivery had side effects: created=%v usage=%v",
 			gh.createdBodies, store.usage)
+	}
+}
+
+func TestCommandHeldClaimHasNoSideEffects(t *testing.T) {
+	gh := &fakeGitHub{triggerComment: githubapp.Comment{
+		Author: "sijan", Body: "@rexio-niuna summary",
+	}}
+	store := &fakeStore{
+		usageStatus: map[string]string{"delivery-held": UsagePending},
+		claimToken:  map[string]string{"delivery-held": "other-owner"},
+		claimExpiry: map[string]time.Time{
+			"delivery-held": time.Now().Add(UsageClaimLease),
+		},
+	}
+	fake := &fakeLLM{responses: []string{
+		`{"body":"Adds a cache layer.","bullets":["src/main.go: cache lookup"]}`,
+	}}
+	engine := commandSetup(t, gh, store, map[string]*fakeLLM{"primary": fake})
+	job := commandJob(CommandSummary, "sijan", "issue_comment", "delivery-held")
+	err := engine.HandleCommand(context.Background(), job)
+	if !errors.Is(err, ErrUsageClaimHeld) {
+		t.Fatalf("held claim err = %v, want ErrUsageClaimHeld", err)
+	}
+	if fake.calls != 0 || len(gh.createdBodies) != 0 ||
+		len(gh.updatedIDs) != 0 || len(store.usage) != 0 {
+		t.Fatalf("held claim had side effects: calls=%d created=%v updated=%v usage=%v",
+			fake.calls, gh.createdBodies, gh.updatedIDs, store.usage)
+	}
+	// Once the lease expires, the retry takes over and executes once.
+	store.claimExpiry["delivery-held"] = time.Now().Add(-time.Second)
+	if err := engine.HandleCommand(context.Background(), job); err != nil {
+		t.Fatalf("expired-lease takeover: %v", err)
+	}
+	if fake.calls != 1 || len(gh.createdBodies) != 1 || len(store.usage) != 1 {
+		t.Fatalf("takeover execution: calls=%d created=%d usage=%v",
+			fake.calls, len(gh.createdBodies), store.usage)
 	}
 }
 

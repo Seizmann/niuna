@@ -73,6 +73,17 @@ begin
                    and data_type = 'timestamp with time zone') then
     raise exception 'usage_events.completed_at must be timestamptz';
   end if;
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'usage_events'
+                   and column_name = 'claim_token' and data_type = 'text') then
+    raise exception 'usage_events.claim_token must be text';
+  end if;
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'usage_events'
+                   and column_name = 'claim_expires_at'
+                   and data_type = 'timestamp with time zone') then
+    raise exception 'usage_events.claim_expires_at must be timestamptz';
+  end if;
 
   -- LLM config: API key exists only as bytea ciphertext.
   if not exists (select 1 from information_schema.columns
@@ -177,9 +188,21 @@ begin
   -- A pending command claim is not counted usage.
   insert into public.usage_events
     (installation_id, repository_id, kind, pr_number, github_delivery_id,
-     status, completed_at)
+     status, completed_at, claim_token, claim_expires_at)
   values (v_installation, v_repo1, 'command_review', 1, 'delivery-pending',
-          'pending', null);
+          'pending', null, 'owner-token', now() + interval '90 seconds');
+
+  -- A pending claim without an owner lease is rejected.
+  begin
+    insert into public.usage_events
+      (installation_id, repository_id, kind, pr_number, github_delivery_id,
+       status, completed_at)
+    values (v_installation, v_repo1, 'command_review', 1,
+            'delivery-pending-no-lease', 'pending', null);
+    raise exception 'pending usage without claim lease was not rejected';
+  exception when check_violation then
+    null; -- expected
+  end;
 
   select count(*) into v_count
   from public.usage_events ue
