@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -59,6 +60,7 @@ type installationRow struct {
 	repositorySelection         string
 	previousRepositorySelection string
 	previousStatus              string
+	previousUpdatedAt           time.Time
 	existed                     bool
 }
 
@@ -67,22 +69,47 @@ type installationRow struct {
 // fetch happens outside the tracking transaction, so the state is
 // rechecked under lock before the fetched set is applied: if another
 // webhook changed the installation in between, the fetched snapshot is
-// stale and must not overwrite the newer state.
+// stale and must not overwrite the newer state. updated_at is part of
+// the expectation so metadata- or delta-only concurrent updates are
+// detected too, not just selection/status transitions.
+//
+// A stale snapshot never silently drops the webhook: a mismatch only
+// proves the installation changed, not that the newer webhook applied
+// this event's repository delta. Callers re-read the current state and
+// retry with a fresh API snapshot a bounded number of times, then
+// return a retryable error so the delivery can be redelivered.
 type reconciliationExpectation struct {
 	selection string
 	status    string
+	updatedAt time.Time
 	exists    bool
 }
 
 var errStaleReconciliation = errors.New(
 	"installation state changed during repository reconciliation")
 
+// maxSelectedReconciliationAttempts bounds fresh-snapshot retries when
+// concurrent webhooks keep changing the installation during the API
+// fetch. Exhausting the attempts returns an error (HTTP 500) instead
+// of acknowledging and dropping the event.
+const maxSelectedReconciliationAttempts = 3
+
+func staleReconciliationError() error {
+	return fmt.Errorf(
+		"%w after %d attempts; webhook delivery can be redelivered",
+		errStaleReconciliation, maxSelectedReconciliationAttempts)
+}
+
 func (e reconciliationExpectation) matches(inst installationRow) bool {
 	if inst.existed != e.exists ||
 		inst.previousRepositorySelection != e.selection {
 		return false
 	}
-	return !e.exists || inst.previousStatus == e.status
+	if !e.exists {
+		return true
+	}
+	return inst.previousStatus == e.status &&
+		inst.previousUpdatedAt.Equal(e.updatedAt)
 }
 
 // lockInstallationTx serializes tracking transactions for one GitHub
@@ -149,29 +176,66 @@ func (s *DBStore) ApplyInstallation(ctx context.Context, ev installationEvent) e
 	// reveals a selected installation whose stored selection is still
 	// "all" or unknown (legacy rows). Reconcile from the API because
 	// the payload does not carry a complete selected set.
-	var reconciled []RepositoryRef
-	reconcile := false
-	var expectation reconciliationExpectation
 	if (ev.Action == "unsuspend" || ev.Action == "new_permissions_accepted") &&
 		selection == repositorySelectionSelected && status == "active" {
-		previous, storedStatus, exists, err := s.storedInstallationState(
-			ctx, ev.Installation.ID)
-		if err != nil {
-			return err
-		}
-		if exists && previous != repositorySelectionSelected {
-			expectation = reconciliationExpectation{
-				selection: previous, status: storedStatus, exists: exists,
-			}
-			reconciled, err = s.fetchSelectedRepositories(ctx, ev.Installation.ID)
+		attempted := false
+		for attempt := 1; attempt <= maxSelectedReconciliationAttempts; attempt++ {
+			previous, storedStatus, updatedAt, exists, err :=
+				s.storedInstallationState(ctx, ev.Installation.ID)
 			if err != nil {
 				return err
 			}
-			reconcile = true
+			if attempt == 1 &&
+				(!exists || previous == repositorySelectionSelected) {
+				break
+			}
+			if attempt > 1 && (!exists || storedStatus != "active") {
+				// The installation changed lifecycle state while
+				// the snapshot was being fetched (for example a
+				// newer suspend/delete). Applying this older
+				// unsuspend now could resurrect it, and silently
+				// dropping it could lose the selected set, so
+				// fail retryably and let redelivery re-evaluate
+				// against the then-current state.
+				return staleReconciliationError()
+			}
+			attempted = true
+			expectation := reconciliationExpectation{
+				selection: previous, status: storedStatus,
+				updatedAt: updatedAt, exists: exists,
+			}
+			reconciled, err := s.fetchSelectedRepositories(
+				ctx, ev.Installation.ID)
+			if err != nil {
+				return err
+			}
+			err = s.applyInstallationTx(
+				ctx, ev, status, selection, true, reconciled, expectation)
+			if errors.Is(err, errStaleReconciliation) {
+				// Re-read current state and retry with a fresh
+				// snapshot. The newer webhook may only have
+				// changed metadata/selection; it does not prove
+				// this event's selected set was applied.
+				continue
+			}
+			return err
+		}
+		if attempted {
+			// Every fresh snapshot went stale. Do not acknowledge
+			// the event; redelivery can reconcile later.
+			return staleReconciliationError()
 		}
 	}
+	return s.applyInstallationTx(
+		ctx, ev, status, selection, false, nil, reconciliationExpectation{})
+}
 
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
+func (s *DBStore) applyInstallationTx(
+	ctx context.Context, ev installationEvent, status, selection string,
+	reconcile bool, reconciled []RepositoryRef,
+	expectation reconciliationExpectation,
+) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
 		if err := lockInstallationTx(ctx, tx, ev.Installation.ID); err != nil {
 			return err
 		}
@@ -199,9 +263,10 @@ func (s *DBStore) ApplyInstallation(ctx context.Context, ev installationEvent) e
 		if reconcile {
 			if !expectation.matches(inst) {
 				// A newer webhook changed the installation while
-				// the API set was being fetched. Roll back and
-				// skip this stale event instead of overwriting
-				// the newer state.
+				// the API set was being fetched. Roll back; the
+				// caller retries with a fresh snapshot instead
+				// of overwriting newer state or dropping the
+				// event.
 				return errStaleReconciliation
 			}
 			if err := reconcileRepositorySet(ctx, tx, inst, reconciled); err != nil {
@@ -226,10 +291,6 @@ func (s *DBStore) ApplyInstallation(ctx context.Context, ev installationEvent) e
 		}
 		return promoteRepositories(ctx, tx, inst, ev.Repositories)
 	})
-	if errors.Is(err, errStaleReconciliation) {
-		return nil
-	}
-	return err
 }
 
 // ApplyRepositories applies an `installation_repositories` event: added
@@ -259,29 +320,69 @@ func (s *DBStore) ApplyRepositories(ctx context.Context, ev repositoriesEvent) e
 	// not guarantee repositories_added is the complete selected set,
 	// so fetch the complete accessible set from the API whenever the
 	// stored selection is "all" or unknown (legacy installations).
-	var reconciled []RepositoryRef
-	reconcile := false
-	var expectation reconciliationExpectation
 	if selection == repositorySelectionSelected && status == "active" {
-		previous, storedStatus, exists, err := s.storedInstallationState(
-			ctx, ev.Installation.ID)
-		if err != nil {
-			return err
-		}
-		if (exists || ev.Installation.Account.ID > 0) &&
-			previous != repositorySelectionSelected {
-			expectation = reconciliationExpectation{
-				selection: previous, status: storedStatus, exists: exists,
-			}
-			reconciled, err = s.fetchSelectedRepositories(ctx, ev.Installation.ID)
+		attempted := false
+		for attempt := 1; attempt <= maxSelectedReconciliationAttempts; attempt++ {
+			previous, storedStatus, updatedAt, exists, err :=
+				s.storedInstallationState(ctx, ev.Installation.ID)
 			if err != nil {
 				return err
 			}
-			reconcile = true
+			if attempt == 1 &&
+				(previous == repositorySelectionSelected ||
+					(!exists && ev.Installation.Account.ID <= 0)) {
+				break
+			}
+			if attempt > 1 {
+				if !exists && ev.Installation.Account.ID <= 0 {
+					return staleReconciliationError()
+				}
+				if exists && storedStatus != "active" {
+					// A newer lifecycle event suspended,
+					// uninstalled, or blocked the installation
+					// while the snapshot was being fetched.
+					// Applying this event would resurrect it;
+					// dropping it could lose its delta. Fail
+					// retryably instead.
+					return staleReconciliationError()
+				}
+			}
+			attempted = true
+			expectation := reconciliationExpectation{
+				selection: previous, status: storedStatus,
+				updatedAt: updatedAt, exists: exists,
+			}
+			reconciled, err := s.fetchSelectedRepositories(
+				ctx, ev.Installation.ID)
+			if err != nil {
+				return err
+			}
+			err = s.applyRepositoriesTx(
+				ctx, ev, status, true, reconciled, expectation)
+			if errors.Is(err, errStaleReconciliation) {
+				// The concurrent change does not prove this
+				// event's added/removed delta was applied.
+				// Re-read current state and apply a fresh
+				// complete selected set instead of dropping
+				// the webhook.
+				continue
+			}
+			return err
+		}
+		if attempted {
+			return staleReconciliationError()
 		}
 	}
+	return s.applyRepositoriesTx(
+		ctx, ev, status, false, nil, reconciliationExpectation{})
+}
 
-	err := s.inTx(ctx, func(tx pgx.Tx) error {
+func (s *DBStore) applyRepositoriesTx(
+	ctx context.Context, ev repositoriesEvent, status string,
+	reconcile bool, reconciled []RepositoryRef,
+	expectation reconciliationExpectation,
+) error {
+	return s.inTx(ctx, func(tx pgx.Tx) error {
 		if err := lockInstallationTx(ctx, tx, ev.Installation.ID); err != nil {
 			return err
 		}
@@ -297,9 +398,10 @@ func (s *DBStore) ApplyRepositories(ctx context.Context, ev repositoriesEvent) e
 		if reconcile {
 			if !expectation.matches(inst) {
 				// A newer webhook changed the installation while
-				// the API set was being fetched. Roll back and
-				// skip this stale event instead of overwriting
-				// the newer state with the fetched snapshot.
+				// the API set was being fetched. Roll back; the
+				// caller retries with a fresh snapshot instead
+				// of overwriting newer state or dropping the
+				// event.
 				return errStaleReconciliation
 			}
 			if err := reconcileRepositorySet(ctx, tx, inst, reconciled); err != nil {
@@ -325,10 +427,15 @@ func (s *DBStore) ApplyRepositories(ctx context.Context, ev repositoriesEvent) e
 		// other remaining repositories follow in stable order.
 		return promoteRepositories(ctx, tx, inst, ev.Added)
 	})
-	if errors.Is(err, errStaleReconciliation) {
-		return nil
+}
+
+func repositoryInSet(repos []RepositoryRef, githubRepoID int64) bool {
+	for _, repo := range repos {
+		if repo.ID == githubRepoID {
+			return true
+		}
 	}
-	return err
+	return false
 }
 
 // EnqueueJob resolves the installation/repository rows for a PR or
@@ -347,20 +454,50 @@ func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult
 		// if GitHub says the installation is now "selected" but the
 		// stored selection is "all" or unknown, the tracked active
 		// repositories may be stale all-repositories leftovers.
-		previous, storedStatus, exists, err := s.storedInstallationState(
-			ctx, req.Installation.ID)
-		if err != nil {
-			return enqueueResult{}, err
-		}
-		if exists && storedStatus != "active" {
-			// Do not record the transition until the installation is
-			// active again and reconciliation can run.
-			req.Installation.RepositorySelection = ""
-		} else if exists && previous != repositorySelectionSelected {
-			expectation := reconciliationExpectation{
-				selection: previous, status: storedStatus, exists: exists,
+		attempted := false
+		for attempt := 1; attempt <= maxSelectedReconciliationAttempts; attempt++ {
+			previous, storedStatus, updatedAt, exists, err :=
+				s.storedInstallationState(ctx, req.Installation.ID)
+			if err != nil {
+				return enqueueResult{}, err
 			}
-			reconciled, err := s.fetchSelectedRepositories(ctx, req.Installation.ID)
+			if attempt == 1 {
+				if !exists || previous == repositorySelectionSelected {
+					break
+				}
+				if storedStatus != "active" {
+					// Do not record the transition until the
+					// installation is active again and
+					// reconciliation can run.
+					req.Installation.RepositorySelection = ""
+					break
+				}
+			} else {
+				// A stale snapshot only proves the installation
+				// changed; it does not prove this PR/comment
+				// repository is selected or that the selected
+				// set was applied. Ignore the work only when
+				// current state proves the installation is
+				// truly gone or inactive.
+				if !exists {
+					return enqueueResult{
+						Ignored: true, Reason: "unknown_installation",
+					}, nil
+				}
+				if storedStatus != "active" {
+					req.Installation.RepositorySelection = ""
+					return enqueueResult{
+						Ignored: true, Reason: "installation_not_active",
+					}, nil
+				}
+			}
+			attempted = true
+			expectation := reconciliationExpectation{
+				selection: previous, status: storedStatus,
+				updatedAt: updatedAt, exists: exists,
+			}
+			reconciled, err := s.fetchSelectedRepositories(
+				ctx, req.Installation.ID)
 			if err != nil {
 				return enqueueResult{}, err
 			}
@@ -375,8 +512,10 @@ func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult
 				}
 				if !expectation.matches(inst) {
 					// A newer webhook changed the installation
-					// while the API set was being fetched. Do
-					// not apply the stale snapshot.
+					// while the API set was being fetched. Roll
+					// back and retry with a fresh snapshot;
+					// never apply the stale set and never
+					// silently drop this work.
 					return errStaleReconciliation
 				}
 				if err := reconcileRepositorySet(ctx, tx, inst, reconciled); err != nil {
@@ -385,29 +524,27 @@ func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult
 				return promoteRepositories(ctx, tx, inst, reconciled)
 			})
 			if errors.Is(err, errStaleReconciliation) {
-				// The newer state wins. Do not let the enqueue
-				// transaction below record this event's stale
-				// selection over it; if the installation is no
-				// longer active, ignore the work outright.
-				req.Installation.RepositorySelection = ""
-				_, currentStatus, currentExists, stateErr :=
-					s.storedInstallationState(ctx, req.Installation.ID)
-				if stateErr != nil {
-					return enqueueResult{}, stateErr
-				}
-				if !currentExists {
-					return enqueueResult{
-						Ignored: true, Reason: "unknown_installation",
-					}, nil
-				}
-				if currentStatus != "active" {
-					return enqueueResult{
-						Ignored: true, Reason: "installation_not_active",
-					}, nil
-				}
-			} else if err != nil {
+				continue
+			}
+			if err != nil {
 				return enqueueResult{}, err
 			}
+			if !repositoryInSet(reconciled, req.Repository.ID) {
+				// The fresh complete set proves this repository
+				// is no longer selected. Ignore without letting
+				// the enqueue transaction resurrect it.
+				return enqueueResult{
+					Ignored: true, Reason: "repository_removed",
+				}, nil
+			}
+			attempted = false
+			break
+		}
+		if attempted {
+			// Reconciliation could not complete, so the work is
+			// not proven inactive. Fail retryably instead of
+			// acknowledging and losing the PR/comment event.
+			return enqueueResult{}, staleReconciliationError()
 		}
 	}
 	if req.Installation.SuspendedAt != nil {
@@ -514,10 +651,12 @@ func upsertInstallation(ctx context.Context, tx pgx.Tx, ref InstallationRef, sta
 	if ref.Account.ID <= 0 {
 		var row installationRow
 		err := tx.QueryRow(ctx, `
-			select id, plan, status, coalesce(repository_selection, '')
+			select id, plan, status, coalesce(repository_selection, ''),
+			       updated_at
 			from public.installations
 			where github_installation_id = $1 for update`, ref.ID).
-			Scan(&row.id, &row.plan, &row.status, &row.repositorySelection)
+			Scan(&row.id, &row.plan, &row.status, &row.repositorySelection,
+				&row.previousUpdatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return installationRow{}, errUnknownInstallation
 		}
@@ -543,12 +682,13 @@ func upsertInstallation(ctx context.Context, tx pgx.Tx, ref InstallationRef, sta
 		return installationRow{}, err
 	}
 	var previousSelection, previousStatus string
+	var previousUpdatedAt time.Time
 	existed := true
 	err = tx.QueryRow(ctx, `
-		select coalesce(repository_selection, ''), status
+		select coalesce(repository_selection, ''), status, updated_at
 		from public.installations
 		where github_installation_id = $1 for update`, ref.ID).
-		Scan(&previousSelection, &previousStatus)
+		Scan(&previousSelection, &previousStatus, &previousUpdatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		existed = false
 	} else if err != nil {
@@ -597,6 +737,7 @@ func upsertInstallation(ctx context.Context, tx pgx.Tx, ref InstallationRef, sta
 	}
 	row.previousRepositorySelection = previousSelection
 	row.previousStatus = previousStatus
+	row.previousUpdatedAt = previousUpdatedAt
 	row.existed = existed
 	// Lock the row for repository activation decisions in this tx.
 	if _, err := tx.Exec(ctx,
@@ -606,25 +747,27 @@ func upsertInstallation(ctx context.Context, tx pgx.Tx, ref InstallationRef, sta
 	return row, nil
 }
 
-// storedInstallationState reads the persisted repository selection and
-// status without locking. It decides whether an event must reconcile
-// the selected repository set through the GitHub API before the
-// tracking transaction starts.
+// storedInstallationState reads the persisted repository selection,
+// status, and updated_at without locking. It decides whether an event
+// must reconcile the selected repository set through the GitHub API
+// before the tracking transaction starts, and provides the stale
+// snapshot expectation rechecked under the advisory lock.
 func (s *DBStore) storedInstallationState(
 	ctx context.Context, githubInstallationID int64,
-) (selection, status string, exists bool, err error) {
+) (selection, status string, updatedAt time.Time, exists bool, err error) {
 	err = s.pool.QueryRow(ctx, `
-		select coalesce(repository_selection, ''), status
+		select coalesce(repository_selection, ''), status, updated_at
 		from public.installations
 		where github_installation_id = $1`, githubInstallationID).
-		Scan(&selection, &status)
+		Scan(&selection, &status, &updatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", "", false, nil
+		return "", "", time.Time{}, false, nil
 	}
 	if err != nil {
-		return "", "", false, fmt.Errorf("load installation state: %w", err)
+		return "", "", time.Time{}, false,
+			fmt.Errorf("load installation state: %w", err)
 	}
-	return selection, status, true, nil
+	return selection, status, updatedAt, true, nil
 }
 
 // fetchSelectedRepositories returns the complete selected set from the

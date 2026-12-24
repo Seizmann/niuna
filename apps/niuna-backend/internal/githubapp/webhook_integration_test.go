@@ -381,11 +381,17 @@ func TestIntegrationRepositoryActivationPromotion(t *testing.T) {
 type fakeInstallationRepositories struct {
 	result InstallationRepositories
 	err    error
-	calls  int
+	// resultQueue/errQueue, when non-empty, are consumed one entry
+	// per call before falling back to result/err. They simulate a
+	// fresh snapshot (or API failure) on a stale-retry attempt.
+	resultQueue []InstallationRepositories
+	errQueue    []error
+	calls       int
 	// onList runs during the API fetch, before the tracking
 	// transaction starts, to simulate a concurrent webhook changing
-	// the installation state in that gap.
-	onList func()
+	// the installation state in that gap. It receives the 1-based
+	// call number.
+	onList func(call int)
 }
 
 func (f *fakeInstallationRepositories) ListInstallationRepositories(
@@ -393,9 +399,18 @@ func (f *fakeInstallationRepositories) ListInstallationRepositories(
 ) (InstallationRepositories, error) {
 	f.calls++
 	if f.onList != nil {
-		f.onList()
+		f.onList(f.calls)
 	}
-	return f.result, f.err
+	result, err := f.result, f.err
+	if len(f.resultQueue) > 0 {
+		result = f.resultQueue[0]
+		f.resultQueue = f.resultQueue[1:]
+	}
+	if len(f.errQueue) > 0 {
+		err = f.errQueue[0]
+		f.errQueue = f.errQueue[1:]
+	}
+	return result, err
 }
 
 // TestIntegrationRepositorySelectionReconciliation covers the live beta
@@ -556,14 +571,25 @@ func TestIntegrationRepositorySelectionReconciliation(t *testing.T) {
 
 	// Reconciliation race: while the complete selected set is being
 	// fetched, a newer webhook applies a different selected set
-	// (delta only). The fetched snapshot is stale, so the event must
-	// be skipped instead of overwriting the newer state.
+	// (delta only). The first fetched snapshot (gamma) is stale, so
+	// it must not overwrite the newer state, but the event must not
+	// be dropped either: the retry fetches a fresh snapshot (delta)
+	// and applies the current selected set.
 	reconciler.err = nil
-	reconciler.result = InstallationRepositories{
-		Selection: "selected", TotalCount: 1,
-		Repositories: []RepositoryRef{repoRef(3, "gamma")},
+	reconciler.resultQueue = []InstallationRepositories{
+		{
+			Selection: "selected", TotalCount: 1,
+			Repositories: []RepositoryRef{repoRef(3, "gamma")},
+		},
+		{
+			Selection: "selected", TotalCount: 1,
+			Repositories: []RepositoryRef{repoRef(4, "delta")},
+		},
 	}
-	reconciler.onList = func() {
+	reconciler.onList = func(call int) {
+		if call != 2 {
+			return
+		}
 		if _, err := pool.Exec(ctx, `
 			update public.installations
 			set repository_selection = 'selected'
@@ -581,8 +607,9 @@ func TestIntegrationRepositorySelectionReconciliation(t *testing.T) {
 	repositoriesEvent("added", "selected", repoJSON(3, "gamma"), "",
 		fmt.Sprintf("selection-%d-stale-reconcile", unique))
 	reconciler.onList = nil
-	if reconciler.calls != 2 {
-		t.Fatalf("stale reconcile calls=%d, want 2", reconciler.calls)
+	if reconciler.calls != 3 {
+		t.Fatalf("stale reconcile calls=%d, want 3 (stale + fresh retry)",
+			reconciler.calls)
 	}
 	assertSelection("selected")
 	assertRepo(3, false, true)
@@ -621,8 +648,8 @@ func TestIntegrationRepositorySelectionReconciliation(t *testing.T) {
 	}
 	repositoriesEvent("added", "selected", "", "",
 		fmt.Sprintf("selection-%d-unknown-to-selected", unique))
-	if reconciler.calls != 3 {
-		t.Fatalf("unknown selection reconciler calls=%d, want 3", reconciler.calls)
+	if reconciler.calls != 4 {
+		t.Fatalf("unknown selection reconciler calls=%d, want 4", reconciler.calls)
 	}
 	assertSelection("selected")
 	assertRepo(1, false, true)
@@ -661,8 +688,8 @@ func TestIntegrationRepositorySelectionReconciliation(t *testing.T) {
 	if resp["status"] != "accepted" {
 		t.Fatalf("PR heal response: %v", resp)
 	}
-	if reconciler.calls != 4 {
-		t.Fatalf("PR heal reconciler calls=%d, want 4", reconciler.calls)
+	if reconciler.calls != 5 {
+		t.Fatalf("PR heal reconciler calls=%d, want 5", reconciler.calls)
 	}
 	assertSelection("selected")
 	assertRepo(1, false, true)
@@ -678,5 +705,431 @@ func TestIntegrationRepositorySelectionReconciliation(t *testing.T) {
 	}
 	if jobCount != 1 {
 		t.Fatalf("PR heal jobs=%d, want 1", jobCount)
+	}
+}
+
+// TestIntegrationRepositorySelectionReconciliationRetry covers the
+// incremental-review warning on PR #10: a stale reconciliation
+// snapshot must not silently drop the webhook. The store re-reads
+// current state and retries with a fresh GitHub API snapshot a
+// bounded number of times; persistent staleness or API failure
+// returns a retryable webhook error (HTTP 500) instead of an
+// acknowledgement.
+func TestIntegrationRepositorySelectionReconciliationRetry(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping integration test")
+	}
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, url, 4)
+	if err != nil {
+		t.Fatalf("connect test database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	unique := time.Now().UnixNano()
+	installationID := unique % 1_000_000_000
+	repoBase := installationID * 10
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`delete from public.installations where github_installation_id = $1`,
+			installationID)
+	})
+
+	reconciler := &fakeInstallationRepositories{}
+	handler := NewWebhookHandler(testSecret, "rexio-niuna",
+		NewDBStoreWithReconciler(pool.Pool, reconciler),
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sendStatus := func(event, delivery, body string) (int, map[string]any) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, "/webhooks/github",
+			strings.NewReader(body))
+		req.Header.Set("X-GitHub-Event", event)
+		req.Header.Set("X-GitHub-Delivery", delivery)
+		req.Header.Set("X-Hub-Signature-256",
+			SignatureForTest(testSecret, []byte(body)))
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		var decoded map[string]any
+		if err := json.NewDecoder(rec.Body).Decode(&decoded); err != nil {
+			t.Fatalf("%s decode: %v", event, err)
+		}
+		return rec.Code, decoded
+	}
+	send := func(event, delivery, body string) map[string]any {
+		t.Helper()
+		code, decoded := sendStatus(event, delivery, body)
+		if code != http.StatusAccepted {
+			t.Fatalf("%s %s: status %d body %v", event, delivery, code, decoded)
+		}
+		return decoded
+	}
+	repoRef := func(n int64, name string) RepositoryRef {
+		return RepositoryRef{
+			ID: repoBase + n, Name: name,
+			FullName: "octo-org/" + name, Private: false,
+		}
+	}
+	repoJSON := func(n int64, name string) string {
+		return fmt.Sprintf(
+			`{"id":%d,"name":%q,"full_name":"octo-org/%s","private":false}`,
+			repoBase+n, name, name)
+	}
+	selectedSet := func(refs ...RepositoryRef) InstallationRepositories {
+		return InstallationRepositories{
+			Selection: "selected", TotalCount: len(refs), Repositories: refs,
+		}
+	}
+	assertRepo := func(n int64, wantActive, wantRemoved bool) {
+		t.Helper()
+		var active, removed bool
+		if err := pool.QueryRow(ctx, `
+			select is_active, removed_at is not null
+			from public.repositories where github_repo_id = $1`,
+			repoBase+n).Scan(&active, &removed); err != nil {
+			t.Fatalf("load repository %d: %v", n, err)
+		}
+		if active != wantActive || removed != wantRemoved {
+			t.Fatalf("repository %d active=%v removed=%v, want active=%v removed=%v",
+				n, active, removed, wantActive, wantRemoved)
+		}
+	}
+	assertInstallation := func(wantSelection, wantStatus string) {
+		t.Helper()
+		var selection, status string
+		if err := pool.QueryRow(ctx, `
+			select coalesce(repository_selection, ''), status
+			from public.installations where github_installation_id = $1`,
+			installationID).Scan(&selection, &status); err != nil {
+			t.Fatalf("load installation: %v", err)
+		}
+		if selection != wantSelection || status != wantStatus {
+			t.Fatalf("installation selection=%q status=%q, want %q/%q",
+				selection, status, wantSelection, wantStatus)
+		}
+	}
+	jobCount := func() int {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(ctx, `
+			select count(*) from public.jobs j
+			join public.installations i on i.id = j.installation_id
+			where i.github_installation_id = $1`, installationID).
+			Scan(&count); err != nil {
+			t.Fatalf("count jobs: %v", err)
+		}
+		return count
+	}
+	resetState := func(selection, status string) {
+		t.Helper()
+		var selectionValue any
+		if selection != "" {
+			selectionValue = selection
+		}
+		if _, err := pool.Exec(ctx, `
+			update public.installations
+			set repository_selection = $2, status = $3
+			where github_installation_id = $1`,
+			installationID, selectionValue, status); err != nil {
+			t.Fatalf("reset installation: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `
+			update public.repositories
+			set is_active = false, removed_at = null
+			where github_repo_id between $1 and $2`,
+			repoBase+1, repoBase+5); err != nil {
+			t.Fatalf("reset repositories: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `
+			update public.repositories set is_active = true
+			where github_repo_id in ($1, $2)`,
+			repoBase+1, repoBase+2); err != nil {
+			t.Fatalf("activate reset repositories: %v", err)
+		}
+		if _, err := pool.Exec(ctx, `
+			delete from public.jobs
+			where installation_id = (
+				select id from public.installations
+				where github_installation_id = $1)`, installationID); err != nil {
+			t.Fatalf("reset jobs: %v", err)
+		}
+		reconciler.resultQueue = nil
+		reconciler.errQueue = nil
+		reconciler.err = nil
+		reconciler.onList = nil
+	}
+	repositoriesEvent := func(delivery string) (int, map[string]any) {
+		t.Helper()
+		body := fmt.Sprintf(`{
+			"action":"added",
+			"installation":{"id":%d,"repository_selection":"selected",
+				"account":{"id":%d,"login":"octo-org","type":"Organization"}},
+			"repositories_added":[%s],"repositories_removed":[],
+			"repository_selection":"selected",
+			"sender":{"id":7,"login":"octocat","type":"User"}}`,
+			installationID, installationID+1, repoJSON(3, "gamma"))
+		return sendStatus("installation_repositories", delivery, body)
+	}
+	prEvent := func(delivery string) (int, map[string]any) {
+		t.Helper()
+		body := fmt.Sprintf(`{
+			"action":"opened",
+			"installation":{"id":%d,"repository_selection":"selected"},
+			"repository":%s,
+			"pull_request":{"number":41,"draft":false,
+				"head":{"sha":"0123456789abcdef0123456789abcdef01234567"},
+				"user":{"id":7,"login":"octocat","type":"User"}},
+			"sender":{"id":7,"login":"octocat","type":"User"}}`,
+			installationID, repoJSON(3, "gamma"))
+		return sendStatus("pull_request", delivery, body)
+	}
+	toggleSelectionOnList := func(startCalls int) func(int) {
+		return func(call int) {
+			selection := "all"
+			if (call-startCalls)%2 == 1 {
+				selection = "selected"
+			}
+			if _, err := pool.Exec(ctx, `
+				update public.installations
+				set repository_selection = $2, account_login = $3
+				where github_installation_id = $1`,
+				installationID, selection,
+				fmt.Sprintf("octo-org-%d", call)); err != nil {
+				t.Fatalf("toggle selection during fetch: %v", err)
+			}
+		}
+	}
+
+	created := fmt.Sprintf(`{
+		"action":"created",
+		"installation":{"id":%d,"repository_selection":"all",
+			"account":{"id":%d,"login":"octo-org","type":"Organization"}},
+		"repositories":[%s,%s,%s,%s,%s],
+		"sender":{"id":7,"login":"octocat","type":"User"}}`,
+		installationID, installationID+1,
+		repoJSON(1, "alpha"), repoJSON(2, "beta"), repoJSON(3, "gamma"),
+		repoJSON(4, "delta"), repoJSON(5, "epsilon"))
+	send("installation", fmt.Sprintf("retry-%d-created", unique), created)
+	assertInstallation("all", "active")
+	assertRepo(1, true, false)
+	assertRepo(2, true, false)
+	assertRepo(3, false, false)
+
+	// Stale retry applies the fresh selected set: a concurrent
+	// webhook changes only metadata/selection during the first
+	// fetch, which does not prove this event's delta was applied.
+	resetState("all", "active")
+	startCalls := reconciler.calls
+	reconciler.resultQueue = []InstallationRepositories{
+		selectedSet(repoRef(3, "gamma")),
+		selectedSet(repoRef(3, "gamma"), repoRef(4, "delta")),
+	}
+	reconciler.onList = func(call int) {
+		if call != startCalls+1 {
+			return
+		}
+		if _, err := pool.Exec(ctx, `
+			update public.installations
+			set repository_selection = 'selected',
+			    account_login = 'octo-org-renamed'
+			where github_installation_id = $1`, installationID); err != nil {
+			t.Fatalf("concurrent metadata/selection update: %v", err)
+		}
+	}
+	code, _ := repositoriesEvent(fmt.Sprintf("retry-%d-stale-fresh", unique))
+	if code != http.StatusAccepted {
+		t.Fatalf("stale retry status=%d, want 202", code)
+	}
+	if reconciler.calls != startCalls+2 {
+		t.Fatalf("stale retry calls=%d, want %d",
+			reconciler.calls, startCalls+2)
+	}
+	assertInstallation("selected", "active")
+	assertRepo(1, false, true)
+	assertRepo(2, false, true)
+	assertRepo(3, true, false)
+	assertRepo(4, true, false)
+
+	// Persistent staleness returns a retryable error and does not
+	// apply any snapshot or acknowledge the delta as dropped.
+	resetState("all", "active")
+	startCalls = reconciler.calls
+	reconciler.result = selectedSet(repoRef(3, "gamma"))
+	reconciler.onList = toggleSelectionOnList(startCalls)
+	code, _ = repositoriesEvent(
+		fmt.Sprintf("retry-%d-persistent-stale", unique))
+	if code != http.StatusInternalServerError {
+		t.Fatalf("persistent stale status=%d, want 500", code)
+	}
+	if reconciler.calls != startCalls+maxSelectedReconciliationAttempts {
+		t.Fatalf("persistent stale calls=%d, want %d", reconciler.calls,
+			startCalls+maxSelectedReconciliationAttempts)
+	}
+	assertRepo(1, true, false)
+	assertRepo(2, true, false)
+	assertRepo(3, false, false)
+
+	// API failure on the fresh-snapshot retry also returns an error
+	// instead of dropping the event.
+	resetState("all", "active")
+	startCalls = reconciler.calls
+	reconciler.resultQueue = []InstallationRepositories{
+		selectedSet(repoRef(3, "gamma")),
+		selectedSet(repoRef(3, "gamma")),
+	}
+	reconciler.errQueue = []error{nil, fmt.Errorf("github api unavailable")}
+	reconciler.onList = func(call int) {
+		if call != startCalls+1 {
+			return
+		}
+		if _, err := pool.Exec(ctx, `
+			update public.installations
+			set repository_selection = 'selected'
+			where github_installation_id = $1`, installationID); err != nil {
+			t.Fatalf("concurrent selection update: %v", err)
+		}
+	}
+	code, _ = repositoriesEvent(fmt.Sprintf("retry-%d-api-failure", unique))
+	if code != http.StatusInternalServerError {
+		t.Fatalf("API failure status=%d, want 500", code)
+	}
+	if reconciler.calls != startCalls+2 {
+		t.Fatalf("API failure calls=%d, want %d",
+			reconciler.calls, startCalls+2)
+	}
+	assertRepo(1, true, false)
+	assertRepo(3, false, false)
+
+	// Unsuspend path: stale snapshot retries with a fresh set.
+	resetState("all", "suspended")
+	startCalls = reconciler.calls
+	reconciler.resultQueue = []InstallationRepositories{
+		selectedSet(repoRef(3, "gamma")),
+		selectedSet(repoRef(4, "delta")),
+	}
+	reconciler.onList = func(call int) {
+		if call != startCalls+1 {
+			return
+		}
+		if _, err := pool.Exec(ctx, `
+			update public.installations
+			set repository_selection = 'selected', status = 'active'
+			where github_installation_id = $1`, installationID); err != nil {
+			t.Fatalf("concurrent unsuspend update: %v", err)
+		}
+	}
+	unsuspend := fmt.Sprintf(`{
+		"action":"unsuspend",
+		"installation":{"id":%d,"repository_selection":"selected",
+			"account":{"id":%d,"login":"octo-org","type":"Organization"}},
+		"repositories":[%s],
+		"sender":{"id":7,"login":"octocat","type":"User"}}`,
+		installationID, installationID+1, repoJSON(3, "gamma"))
+	send("installation", fmt.Sprintf("retry-%d-unsuspend", unique), unsuspend)
+	if reconciler.calls != startCalls+2 {
+		t.Fatalf("unsuspend stale retry calls=%d, want %d",
+			reconciler.calls, startCalls+2)
+	}
+	assertInstallation("selected", "active")
+	assertRepo(1, false, true)
+	assertRepo(3, false, true)
+	assertRepo(4, true, false)
+
+	// PR heal path: stale snapshot retries, then work is enqueued.
+	resetState("", "active")
+	startCalls = reconciler.calls
+	reconciler.resultQueue = []InstallationRepositories{
+		selectedSet(repoRef(3, "gamma")),
+		selectedSet(repoRef(3, "gamma")),
+	}
+	reconciler.onList = func(call int) {
+		if call != startCalls+1 {
+			return
+		}
+		if _, err := pool.Exec(ctx, `
+			update public.installations
+			set repository_selection = 'selected'
+			where github_installation_id = $1`, installationID); err != nil {
+			t.Fatalf("concurrent selection update for PR: %v", err)
+		}
+	}
+	code, resp := prEvent(fmt.Sprintf("retry-%d-pr-stale-fresh", unique))
+	if code != http.StatusAccepted || resp["status"] != "accepted" {
+		t.Fatalf("PR stale retry status=%d resp=%v, want accepted", code, resp)
+	}
+	if reconciler.calls != startCalls+2 {
+		t.Fatalf("PR stale retry calls=%d, want %d",
+			reconciler.calls, startCalls+2)
+	}
+	assertRepo(1, false, true)
+	assertRepo(3, true, false)
+	if jobCount() != 1 {
+		t.Fatalf("PR stale retry jobs=%d, want 1", jobCount())
+	}
+
+	// PR path persistent staleness: retryable error, no job, and no
+	// false inactive/unknown ignore.
+	resetState("all", "active")
+	startCalls = reconciler.calls
+	reconciler.result = selectedSet(repoRef(3, "gamma"))
+	reconciler.onList = toggleSelectionOnList(startCalls)
+	code, _ = prEvent(fmt.Sprintf("retry-%d-pr-persistent-stale", unique))
+	if code != http.StatusInternalServerError {
+		t.Fatalf("PR persistent stale status=%d, want 500", code)
+	}
+	if reconciler.calls != startCalls+maxSelectedReconciliationAttempts {
+		t.Fatalf("PR persistent stale calls=%d, want %d", reconciler.calls,
+			startCalls+maxSelectedReconciliationAttempts)
+	}
+	assertRepo(3, false, false)
+	if jobCount() != 0 {
+		t.Fatalf("PR persistent stale jobs=%d, want 0", jobCount())
+	}
+
+	// PR path API failure after a stale snapshot: retryable error.
+	resetState("all", "active")
+	startCalls = reconciler.calls
+	reconciler.resultQueue = []InstallationRepositories{
+		selectedSet(repoRef(3, "gamma")),
+		selectedSet(repoRef(3, "gamma")),
+	}
+	reconciler.errQueue = []error{nil, fmt.Errorf("github api unavailable")}
+	reconciler.onList = func(call int) {
+		if call != startCalls+1 {
+			return
+		}
+		if _, err := pool.Exec(ctx, `
+			update public.installations
+			set repository_selection = 'selected'
+			where github_installation_id = $1`, installationID); err != nil {
+			t.Fatalf("concurrent selection update for PR API failure: %v", err)
+		}
+	}
+	code, _ = prEvent(fmt.Sprintf("retry-%d-pr-api-failure", unique))
+	if code != http.StatusInternalServerError {
+		t.Fatalf("PR API failure status=%d, want 500", code)
+	}
+	if reconciler.calls != startCalls+2 {
+		t.Fatalf("PR API failure calls=%d, want %d",
+			reconciler.calls, startCalls+2)
+	}
+	if jobCount() != 0 {
+		t.Fatalf("PR API failure jobs=%d, want 0", jobCount())
+	}
+
+	// Fresh set proves the PR repository is no longer selected:
+	// ignore as removed without resurrecting it in the enqueue tx.
+	resetState("", "active")
+	reconciler.result = selectedSet(repoRef(4, "delta"))
+	code, resp = prEvent(fmt.Sprintf("retry-%d-pr-removed", unique))
+	if code != http.StatusAccepted || resp["status"] != "ignored" ||
+		resp["reason"] != "repository_removed" {
+		t.Fatalf("PR removed status=%d resp=%v, want ignored/repository_removed",
+			code, resp)
+	}
+	assertRepo(3, false, true)
+	assertRepo(4, true, false)
+	if jobCount() != 0 {
+		t.Fatalf("PR removed jobs=%d, want 0", jobCount())
 	}
 }
