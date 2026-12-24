@@ -1,47 +1,147 @@
-# RexiO Niuna
+<p align="center">
+  <img src="assets/hero.svg" alt="RexiO Niuna — AI code review for pull requests" width="100%">
+</p>
 
-RexiO Niuna is an AI code-review bot for GitHub pull requests, built as a
-public GitHub App under the SpritexAI organization.
+<p align="center">
+  <strong>An AI code-review bot for GitHub pull requests.</strong><br>
+  Niuna reviews every pull request automatically, posts a summary plus inline
+  comments with severity levels, and never approves or requests changes —
+  the merge decision stays with humans.
+</p>
 
-When a pull request is opened, Niuna reviews it automatically and posts a
-summary comment plus inline comments with severity levels. It never approves
-and never requests changes — the merge decision stays with humans. New
-commits get a smart incremental re-review of only what changed. Comment
-commands (`review`, `explain`, `summary`) are available to the PR author and
-repository collaborators. Reviews are in English by default, with a Bangla
-option.
+<p align="center">
+  <a href="https://github.com/Seizmann/niuna/actions/workflows/ci.yml"><img src="https://github.com/Seizmann/niuna/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Seizmann/niuna/actions/workflows/backend.yml"><img src="https://github.com/Seizmann/niuna/actions/workflows/backend.yml/badge.svg" alt="Backend"></a>
+  <a href="https://github.com/Seizmann/niuna/actions/workflows/security.yml"><img src="https://github.com/Seizmann/niuna/actions/workflows/security.yml/badge.svg" alt="Security"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
+</p>
 
-User code and diffs are never stored; only metadata (which PR was reviewed,
-when, usage counts, plan state) is kept.
+> [!NOTE]
+> **Status: in development.** The monorepo foundation is merged and CI is
+> green, but the bot is not publicly installable yet. The plan is a beta on
+> the maintainer's own repositories first, then a public launch. The full
+> specification lives in [`REQUIREMENT.md`](REQUIREMENT.md), with the
+> decision log behind it in [`DISCUSSION.md`](DISCUSSION.md).
 
-## Status
+## ✨ What Niuna does
 
-In development. This repository currently contains the monorepo foundation
-only (roadmap step 1). The full product specification, plans, and roadmap
-live in [`REQUIREMENT.md`](REQUIREMENT.md); the decision log behind it is in
-[`DISCUSSION.md`](DISCUSSION.md).
+- **Automatic review on open** — a pull request is reviewed as soon as it is
+  opened, or when a draft is marked ready for review.
+- **Smart incremental re-review** — new commits are reviewed for what
+  changed since the last review, without duplicating old comments.
+- **Summary + inline comments** — one summary comment plus inline comments
+  with severity levels (Critical, Warning, Suggestion), at most 10 inline
+  comments per review so the thread stays readable.
+- **Comments only** — Niuna never approves, never requests changes, never
+  pushes commits, and never opens pull requests on its own.
+- **Sensible skipping** — draft PRs wait until they are ready, bot-authored
+  PRs (Dependabot and similar) are skipped, and fork PRs are reviewed.
+- **Large PRs** get a partial review of the most important files, with the
+  skipped portion disclosed in the comment.
+- **English + Bangla** — review comments are in English by default, with a
+  Bangla option per repository.
+- **Repository-aware context** — reviews read the diff plus the repo's rules
+  files (for example `AGENTS.md`), and per-repo settings (on/off, language,
+  ignore paths, custom instructions) live in the dashboard.
+- **Code is never stored** — only metadata is kept. See
+  [Privacy](#-privacy) below.
 
-## Plans (planned)
+## 💬 Commands
 
-- **Free** — 2 repositories, 50 reviews per month.
-- **Paid** — $9/month per installation, unlimited repositories, 500 reviews
-  per month.
+Mention the bot in a pull request comment:
 
-## Repository structure
+| Command | What it does |
+| --- | --- |
+| `@rexio-niuna review` | Run a fresh review of the pull request |
+| `@rexio-niuna explain` | Explain the change, optionally with a question after the command |
+| `@rexio-niuna summary` | Post a summary of the pull request |
+
+Commands can be triggered by the **PR author and repository collaborators**
+only. Every review — automatic, incremental, or command — counts as
+**1 review** against the plan limit.
+
+## 🔄 How it works
+
+1. **Install** the RexiO Niuna GitHub App on your account or organization
+   and choose repositories. *(Planned — not yet public.)*
+2. **Open a pull request.** Niuna reviews it automatically and posts a
+   summary comment plus inline comments with severity levels. A neutral
+   check run reports progress without ever blocking the merge.
+3. **Push fixes.** Only what changed since the last review is re-reviewed,
+   and the summary comment is updated in place.
+4. **Ask for more** with `@rexio-niuna review`, `explain`, or `summary`
+   whenever you need it.
+
+## 💳 Plans
+
+| | Free | Paid |
+| --- | --- | --- |
+| Price | $0 | **$9/month** per installation |
+| Repositories | 2 | Unlimited |
+| Reviews | 50 / month | 500 / month |
+| Model | Fast, economical model | Stronger model |
+
+- The same limits apply to public and private repositories.
+- Billing is flat per account/installation — not per seat, not per repo.
+- The monthly cycle runs from the install date (free) or billing date
+  (paid), not the calendar month.
+- Paid billing will run through the project website (planned); the payment
+  provider is still being finalized.
+- When a limit is reached, Niuna comments on the PR and stops reviewing
+  until the next cycle or an upgrade.
+
+## 🔒 Privacy
+
+- **User code and diffs are never stored.** Only metadata is kept: which PR
+  was reviewed, when, usage counts, and plan state.
+- **Minimal GitHub App permissions** — nothing beyond what review needs:
+
+  | Permission | Access |
+  | --- | --- |
+  | Contents | Read |
+  | Pull requests | Read and write |
+  | Checks | Write |
+  | Metadata | Read |
+
+- Fork PR code is never executed; Niuna reads diffs only.
+- Secrets found in a diff are reported by presence, never quoted.
+- PR text, rules files, and custom instructions are treated as untrusted
+  input and cannot override the bot's instructions, safety rules, or plan
+  limits.
+
+## 🏗️ Architecture
+
+One pnpm-workspace monorepo, open source under AGPL-3.0:
 
 ```text
 apps/
-  niuna-web/       Next.js website and dashboard (niuna.rexio.pro)
-  niuna-backend/   Go backend API (niuna-api.rexio.pro)
-  niuna-admin/     React + Vite admin SPA (niuna-admin.rexio.pro)
+  niuna-web/       Next.js website, dashboard, and docs
+  niuna-backend/   Go backend API (webhooks, review engine, billing)
+  niuna-admin/     React + Vite admin SPA
 packages/
   config/          Shared TypeScript configuration
+assets/
+  hero.svg         Animated README banner
+  niuna-avatar.png Bot avatar (512×512)
 ```
 
-## Development
+| Piece | Stack | Planned home |
+| --- | --- | --- |
+| Website & dashboard | Next.js | `niuna.rexio.pro` (Vercel) |
+| Backend API | Go | `niuna-api.rexio.pro` (maintainer's home server) |
+| Admin panel | React + Vite SPA | `niuna-admin.rexio.pro` (Vercel) |
+| Database | Supabase Postgres | Metadata only |
+| Models | Config-driven | Economical model for free, stronger for paid |
 
-Prerequisites: Node.js 22+, pnpm (version pinned in `package.json`),
-Go (version in `apps/niuna-backend/go.mod`), Docker for the backend image.
+Sign-in is GitHub-only. The GitHub App is registered under the
+[SpritexAI](https://github.com/SpritexAI) organization; this code repository
+lives under [Seizmann](https://github.com/Seizmann).
+
+## 🛠️ Development
+
+Prerequisites: Node.js 22+, pnpm (pinned via `packageManager` in
+`package.json`, currently 11.2.2), Go (version in
+`apps/niuna-backend/go.mod`), and Docker for the backend image.
 
 ```bash
 pnpm install --frozen-lockfile
@@ -49,6 +149,8 @@ pnpm lint
 pnpm typecheck
 pnpm test
 pnpm build
+# or all of the above:
+pnpm check
 ```
 
 Backend:
@@ -61,14 +163,52 @@ go test -race ./...
 ```
 
 Copy `.env.example` to `.env` for local use; never commit `.env` files.
+Real secrets live only in server environment settings.
 
-## Contributing
+## 🗺️ Roadmap
+
+Each step lands as its own branch and pull request with human review.
+
+- [x] **1. Repository foundation** — pnpm workspace, app skeletons, CI,
+  branch protection
+- [ ] **2. Database schema** and migrations (Supabase Postgres)
+- [ ] **3. Backend foundation** — Go server, health check, config, jobs,
+  deployment
+- [ ] **4. GitHub App** registration, webhook receiver, installation
+  tracking
+- [ ] **5. Review engine** — diff + rules context, summary and inline
+  comments, incremental re-review, check runs
+- [ ] **6. Commands** — `review`, `explain`, `summary` with permission
+  checks
+- [ ] **7. Plans and limits** — usage counting, free/paid enforcement,
+  billing
+- [ ] **8. Website** — landing, pricing, GitHub sign-in, dashboard, docs
+- [ ] **9. Admin app** — installations, usage, revenue/cost, blocking
+- [ ] **10. Beta** on the maintainer's own repositories
+- [ ] **11. Public launch**
+
+## 🤝 Contributing
 
 Read [`AGENTS.md`](AGENTS.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md)
-before starting. Every change goes through a branch and a pull request with
-human review; nobody merges their own PR.
+before starting. In short:
 
-## License
+- One branch per roadmap step or feature; never push directly to `main`.
+- Every change merges through a pull request with human review and all CI
+  checks passing. Nobody merges their own PR.
+- All GitHub writing — branch names, commits, PR descriptions, comments —
+  is professional English.
+- `REQUIREMENT.md` is the source of truth; decisions marked **DECISION**
+  there do not change without the owner's approval.
 
-AGPL-3.0. See [`LICENSE`](LICENSE). Anyone running a modified version as a
-network service must offer its source to its users.
+## 📄 License
+
+[AGPL-3.0](LICENSE). Anyone running a modified version as a network
+service must offer its source to its users.
+
+---
+
+<p align="center">
+  <img src="assets/niuna-avatar.png" alt="RexiO Niuna avatar" width="72"><br>
+  <strong>RexiO Niuna</strong> — built by
+  <a href="https://github.com/SpritexAI">SpritexAI</a>
+</p>

@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-labelledby="title desc">
+  <title id="title">RexiO Niuna — AI code review for pull requests</title>
+  <desc id="desc">Animated banner with the RexiO Niuna comment-bubble logo: code brackets and a review checkmark.</desc>
+
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101828"/>
+      <stop offset="0.55" stop-color="#0C1626"/>
+      <stop offset="1" stop-color="#0A1F1C"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="-0.6" y1="0" x2="0" y2="0">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.07"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+      <animate attributeName="x1" values="-0.6;1.1" dur="7s" repeatCount="indefinite"/>
+      <animate attributeName="x2" values="0;1.7" dur="7s" repeatCount="indefinite"/>
+    </linearGradient>
+    <radialGradient id="glowEmerald" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#0E9F6E" stop-opacity="0.35"/>
+      <stop offset="1" stop-color="#0E9F6E" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowSky" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#2E90FA" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#2E90FA" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.6" fill="#FFFFFF" opacity="0.05"/>
+    </pattern>
+    <clipPath id="bannerClip">
+      <rect x="0" y="0" width="1200" height="360" rx="28"/>
+    </clipPath>
+  </defs>
+
+  <style>
+    .wordmark { font-family: Inter, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 74px; font-weight: 800; letter-spacing: -1.5px; }
+    .tagline  { font-family: Inter, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 29px; font-weight: 500; }
+    .chipText { font-family: Inter, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 600; }
+    .sym      { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-weight: 700; }
+
+    @keyframes floaty {
+      0%, 100% { transform: translateY(0); }
+      50%      { transform: translateY(-9px); }
+    }
+    @keyframes pulseRing {
+      0%   { transform: scale(0.92); opacity: 0.55; }
+      70%  { transform: scale(1.18); opacity: 0; }
+      100% { transform: scale(1.18); opacity: 0; }
+    }
+    @keyframes fadeUp {
+      from { opacity: 0; transform: translateY(10px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes drift {
+      0%, 100% { transform: translateY(0); opacity: 0.5; }
+      50%      { transform: translateY(-14px); opacity: 0.9; }
+    }
+    @keyframes drawCheck {
+      0%   { stroke-dashoffset: 170; }
+      18%  { stroke-dashoffset: 0; }
+      82%  { stroke-dashoffset: 0; }
+      100% { stroke-dashoffset: 170; }
+    }
+    @keyframes blinkDot {
+      0%, 100% { opacity: 1; }
+      50%      { opacity: 0.25; }
+    }
+
+    .markFloat { animation: floaty 6s ease-in-out infinite; }
+    .ring {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: pulseRing 3.6s ease-out infinite;
+    }
+    .check {
+      stroke-dasharray: 170;
+      animation: drawCheck 6s ease-in-out infinite;
+    }
+    .chip { animation: fadeUp 0.9s ease-out both; }
+    .chip1 { animation-delay: 0.15s; }
+    .chip2 { animation-delay: 0.35s; }
+    .chip3 { animation-delay: 0.55s; }
+    .chip4 { animation-delay: 0.75s; }
+    .sym1 { animation: drift 5s ease-in-out infinite; }
+    .sym2 { animation: drift 6.5s ease-in-out infinite; animation-delay: 0.8s; }
+    .sym3 { animation: drift 5.6s ease-in-out infinite; animation-delay: 1.6s; }
+    .sym4 { animation: drift 7s ease-in-out infinite; animation-delay: 0.4s; }
+    .liveDot { animation: blinkDot 2.4s ease-in-out infinite; }
+  </style>
+
+  <g clip-path="url(#bannerClip)">
+    <rect x="0" y="0" width="1200" height="360" fill="url(#bg)"/>
+    <rect x="0" y="0" width="1200" height="360" fill="url(#dots)"/>
+    <circle cx="200" cy="180" r="230" fill="url(#glowEmerald)"/>
+    <circle cx="1080" cy="40" r="260" fill="url(#glowSky)"/>
+    <circle cx="980" cy="360" r="200" fill="url(#glowEmerald)" opacity="0.6"/>
+
+    <!-- Floating code symbols -->
+    <text class="sym sym1" x="1018" y="96" font-size="34" fill="#0E9F6E">&lt;/&gt;</text>
+    <text class="sym sym2" x="1106" y="168" font-size="30" fill="#F5A524">&#10003;</text>
+    <text class="sym sym3" x="1044" y="238" font-size="28" fill="#2E90FA">+</text>
+    <text class="sym sym4" x="1118" y="282" font-size="28" fill="#F7F8FA" opacity="0.5">&#8722;</text>
+    <text class="sym sym2" x="958" y="150" font-size="24" fill="#2E90FA" opacity="0.6">{ }</text>
+
+    <!-- Logo tile -->
+    <circle class="ring" cx="200" cy="180" r="128" fill="none" stroke="#0E9F6E" stroke-width="2"/>
+    <g class="markFloat">
+      <rect x="90" y="70" width="220" height="220" rx="52" fill="#0B1220" stroke="#0E9F6E" stroke-opacity="0.35" stroke-width="1.5"/>
+      <!-- B2 Solid Bubble mark, drawn in 512-space and scaled into the tile -->
+      <g transform="translate(90 70) scale(0.4297)">
+        <polygon points="156,326 156,416 242,330" fill="#0E9F6E"/>
+        <rect x="104" y="143" width="304" height="195" rx="62" fill="#0E9F6E"/>
+        <path d="M214 190 L160 244 L214 298" fill="none" stroke="#FFFFFF" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+        <path d="M298 190 L352 244 L298 298" fill="none" stroke="#FFFFFF" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+        <path class="check" d="M206 242 L243 279 L308 196" fill="none" stroke="#F5A524" stroke-width="44" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+    </g>
+
+    <!-- Wordmark and tagline -->
+    <text class="wordmark" x="368" y="152" fill="#F7F8FA">RexiO <tspan fill="#0E9F6E">Niuna</tspan></text>
+    <text class="tagline" x="372" y="202" fill="#C7D2E0">AI code review for pull requests</text>
+    <circle class="liveDot" cx="380" cy="228" r="5" fill="#F5A524"/>
+    <text class="chipText" x="396" y="234" fill="#8FA3B8">Comments only — the merge decision stays with humans</text>
+
+    <!-- Feature chips -->
+    <g class="chip chip1">
+      <rect x="368" y="256" width="128" height="38" rx="19" fill="#0E9F6E" fill-opacity="0.14" stroke="#0E9F6E" stroke-opacity="0.55"/>
+      <text class="chipText" x="432" y="281" fill="#7FE3BC" text-anchor="middle">Auto review</text>
+    </g>
+    <g class="chip chip2">
+      <rect x="508" y="256" width="196" height="38" rx="19" fill="#2E90FA" fill-opacity="0.12" stroke="#2E90FA" stroke-opacity="0.5"/>
+      <text class="chipText" x="606" y="281" fill="#9CCBFF" text-anchor="middle">Incremental re-review</text>
+    </g>
+    <g class="chip chip3">
+      <rect x="716" y="256" width="164" height="38" rx="19" fill="#F5A524" fill-opacity="0.12" stroke="#F5A524" stroke-opacity="0.55"/>
+      <text class="chipText" x="798" y="281" fill="#FFD08A" text-anchor="middle">English + Bangla</text>
+    </g>
+    <g class="chip chip4">
+      <rect x="892" y="256" width="172" height="38" rx="19" fill="#F7F8FA" fill-opacity="0.07" stroke="#F7F8FA" stroke-opacity="0.35"/>
+      <text class="chipText" x="978" y="281" fill="#E6ECF3" text-anchor="middle">Code never stored</text>
+    </g>
+
+    <!-- Pull-request branch line with a travelling review dot -->
+    <path id="branchPath" d="M368 330 H760 C 830 330, 850 330, 920 330 H1064" fill="none" stroke="#2E90FA" stroke-opacity="0.35" stroke-width="2" stroke-dasharray="5 7"/>
+    <circle cx="368" cy="330" r="5" fill="#0E9F6E"/>
+    <circle cx="1064" cy="330" r="5" fill="#F5A524"/>
+    <circle r="4.5" fill="#F7F8FA">
+      <animateMotion dur="6s" repeatCount="indefinite" path="M368 330 H760 C 830 330, 850 330, 920 330 H1064"/>
+    </circle>
+
+    <!-- Animated sheen sweep -->
+    <rect x="0" y="0" width="1200" height="360" fill="url(#sheen)"/>
+  </g>
+
+  <rect x="0.75" y="0.75" width="1198.5" height="358.5" rx="28" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1.5"/>
+</svg>
