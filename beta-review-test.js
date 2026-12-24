@@ -13,3 +13,5 @@ export function isAdmin(user) {
 }
 
 // Beta trigger commit after selecting only this repository.
+
+// Beta trigger after repository activation fix deploy.
