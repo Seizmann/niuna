@@ -162,6 +162,9 @@ type patchRepositoryRequest struct {
 	Language           *string         `json:"language"`
 	IgnorePaths        json.RawMessage `json:"ignore_paths"`
 	CustomInstructions json.RawMessage `json:"custom_instructions"`
+	AutoFix            *bool           `json:"auto_fix"`
+	AutoApprove        *bool           `json:"auto_approve"`
+	AutoMerge          *bool           `json:"auto_merge"`
 }
 
 func (h *handler) patchRepository(w http.ResponseWriter, r *http.Request) {
@@ -190,6 +193,9 @@ func (h *handler) patchRepository(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, ErrActiveRepoLimit):
 		writeError(w, http.StatusConflict, "active_repository_limit",
 			"the free plan covers 2 active repositories; deactivate another repository or upgrade")
+	case errors.Is(err, ErrProFeatureRequired):
+		writeError(w, http.StatusForbidden, "pro_feature_required",
+			"auto-approve and auto-merge are Pro features; upgrade to enable them (auto-fix is available on every plan)")
 	case err != nil:
 		h.writeInternal(w, "patch repository settings", err)
 	default:
@@ -204,9 +210,12 @@ func (h *handler) patchRepository(w http.ResponseWriter, r *http.Request) {
 // returns a client-facing validation message.
 func (req patchRepositoryRequest) validate() (RepositoryPatch, string) {
 	patch := RepositoryPatch{
-		Enabled:  req.Enabled,
-		Active:   req.Active,
-		Language: req.Language,
+		Enabled:     req.Enabled,
+		Active:      req.Active,
+		Language:    req.Language,
+		AutoFix:     req.AutoFix,
+		AutoApprove: req.AutoApprove,
+		AutoMerge:   req.AutoMerge,
 	}
 	if req.Language != nil && *req.Language != "en" && *req.Language != "bn" {
 		return patch, "language must be \"en\" or \"bn\""
@@ -235,7 +244,9 @@ func (req patchRepositoryRequest) validate() (RepositoryPatch, string) {
 		}
 	}
 	if patch.Enabled == nil && patch.Active == nil && patch.Language == nil &&
-		patch.IgnorePaths == nil && patch.CustomInstructions == nil {
+		patch.IgnorePaths == nil && patch.CustomInstructions == nil &&
+		patch.AutoFix == nil && patch.AutoApprove == nil &&
+		patch.AutoMerge == nil {
 		return patch, "no settings to update"
 	}
 	return patch, ""
