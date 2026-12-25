@@ -50,7 +50,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
           ))}
         </nav>
         <div className="side-usage">
-          <span className="mono">USAGE THIS CYCLE</span>
+          <span className="mono">Usage this cycle</span>
           <b>{usage.used} / {usage.limit} reviews</b>
           <div className="progress" role="img" aria-label={`${usage.used} of ${usage.limit} reviews used`}>
             <i style={{ width: `${(usage.used / usage.limit) * 100}%` }} />

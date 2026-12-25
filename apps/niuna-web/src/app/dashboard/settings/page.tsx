@@ -31,14 +31,14 @@ export default function SettingsPage() {
         <div className="repo-item" aria-current="true">
           <span className="row">
             <b>Seizmann</b>
-            <span className="status">ACTIVE</span>
+            <span className="status">Active</span>
           </span>
           <p>Personal · Free · 2 active repos</p>
         </div>
         <div className="repo-item">
           <span className="row">
             <b>SpritexAI</b>
-            <a className="status" href={GITHUB_APP_URL}>INSTALL</a>
+            <a className="status" href={GITHUB_APP_URL}>Install</a>
           </span>
           <p>Organization · not installed yet</p>
         </div>

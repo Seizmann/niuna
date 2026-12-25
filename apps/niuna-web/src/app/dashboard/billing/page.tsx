@@ -18,7 +18,7 @@ export default function BillingPage() {
           <p className="panel-sub" id="current-plan">Current plan</p>
           <div className="current-plan">
             <b>Free</b>
-            <span className="status">ACTIVE</span>
+            <span className="status">Active</span>
           </div>
           <p className="muted">2 repositories · 50 reviews / month</p>
           <div className="usage-line">
@@ -81,7 +81,7 @@ export default function BillingPage() {
                 <small>{invoice.date}</small>
               </span>
               <span className="invoice-amount">
-                {invoice.amount} <span className="status">PAID</span>
+                {invoice.amount} <span className="status">Paid</span>
               </span>
             </div>
           ))}

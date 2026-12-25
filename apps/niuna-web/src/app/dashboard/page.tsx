@@ -11,7 +11,7 @@ export default function DashboardOverviewPage() {
     <>
       <div className="stat-grid">
         <div className="stat-card">
-          <span className="mono">REVIEWS THIS CYCLE</span>
+          <span className="mono">Reviews this cycle</span>
           <b>{usage.used} / {usage.limit}</b>
           <p>Resets {usage.resets}</p>
           <div className="progress" role="img" aria-label={`${usage.used} of ${usage.limit} reviews used`}>
@@ -19,7 +19,7 @@ export default function DashboardOverviewPage() {
           </div>
         </div>
         <div className="stat-card">
-          <span className="mono">ACTIVE REPOSITORIES</span>
+          <span className="mono">Active repositories</span>
           <b>2 / 2</b>
           <p>Free plan limit reached</p>
           <div className="progress amber" role="img" aria-label="2 of 2 repositories active">
@@ -27,12 +27,12 @@ export default function DashboardOverviewPage() {
           </div>
         </div>
         <div className="stat-card">
-          <span className="mono">INLINE COMMENTS</span>
+          <span className="mono">Inline comments</span>
           <b>10 max</b>
           <p>Per review, severity-ranked</p>
         </div>
         <div className="stat-card">
-          <span className="mono">CODE STORED</span>
+          <span className="mono">Code stored</span>
           <b>0 lines</b>
           <p>Metadata only, always</p>
         </div>
