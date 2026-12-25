@@ -180,8 +180,9 @@ export default function DocsPage() {
           </tbody>
         </table>
         <p>
-          Your billing cycle starts on the day you install or upgrade and repeats monthly. Manage
-          billing in <a href="/dashboard/billing">Dashboard → Billing</a>.
+          Your billing cycle starts on the day you install or upgrade and repeats monthly. Plan,
+          usage, and billing state live in <a href="/dashboard/billing">Dashboard → Billing</a>;
+          paid checkout is added with billing (roadmap 7b) and is not available yet.
         </p>
       </section>
 

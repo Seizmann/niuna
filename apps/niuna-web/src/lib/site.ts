@@ -5,9 +5,6 @@ export const SUPPORT_EMAIL = "support@rexio.pro";
 /** Operator (company) shown in footer and legal pages. */
 export const OPERATOR = "SpritexAI";
 
-export const PRODUCT_VISION =
-  "An autonomous GitHub agent that understands your codebase, reviews your changes, verifies your fixes, and takes action within the boundaries you define.";
-
 export const GITHUB_APP_URL = "https://github.com/apps/rexio-niuna";
 
 /** Product identity used in root metadata and legal page copy. */

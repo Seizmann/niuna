@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
 import { DocPage } from "@/components/doc-page";
-import { OPERATOR, PRODUCT_VISION, SITE, SUPPORT_EMAIL } from "@/lib/site";
+import { OPERATOR, SITE, SUPPORT_EMAIL } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Terms of Service",
@@ -21,10 +21,10 @@ export default function TermsPage() {
         <h2 id="service-h">1. The service</h2>
         <p>
           {SITE.name} (&ldquo;Niuna&rdquo;) is an automated code-review service for GitHub pull
-          requests, operated by {OPERATOR} (&ldquo;we&rdquo;). {PRODUCT_VISION}
+          requests, operated by {OPERATOR} (&ldquo;we&rdquo;).
         </p>
         <p>
-          In its current form the service reviews pull requests and posts summary and inline
+          The service reviews pull requests and posts summary and inline
           comments, and answers comment commands. Niuna only comments: it never approves pull
           requests, never requests changes, and never pushes code. It is a second reviewer, not a
           gatekeeper — review feedback can contain mistakes and merge decisions stay with you.

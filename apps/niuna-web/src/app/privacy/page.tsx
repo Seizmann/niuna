@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
 import { DocPage } from "@/components/doc-page";
-import { OPERATOR, PRODUCT_VISION, SITE, SUPPORT_EMAIL } from "@/lib/site";
+import { OPERATOR, SITE, SUPPORT_EMAIL } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Privacy Policy",
@@ -21,7 +21,8 @@ export default function PrivacyPage() {
         <h2 id="who-we-are-h">1. Who we are</h2>
         <p>
           {SITE.name} (&ldquo;Niuna&rdquo;, &ldquo;we&rdquo;) is an autonomous GitHub code-review
-          agent operated by {OPERATOR}. {PRODUCT_VISION}
+          agent operated by {OPERATOR}. It reviews pull requests and posts review comments on
+          GitHub; it never approves pull requests, requests changes, or pushes code.
         </p>
         <p>
           For privacy questions or data requests, contact <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
