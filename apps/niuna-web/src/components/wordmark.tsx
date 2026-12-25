@@ -5,7 +5,7 @@
  */
 export function Wordmark() {
   return (
-    <span className="wordmark" aria-hidden="true">
+    <span className="wordmark">
       Niuna<span className="wordmark-dot">.</span>
     </span>
   );
