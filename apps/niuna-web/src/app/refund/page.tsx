@@ -1,13 +1,16 @@
 import type { Metadata } from "next";
 
 import { DocPage } from "@/components/doc-page";
+import { JsonLd } from "@/components/json-ld";
+import { legalJsonLd, pageMetadata } from "@/lib/seo";
 import { OPERATOR, SITE, SUPPORT_EMAIL } from "@/lib/site";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
   title: "Refund Policy",
   description:
     "How to cancel your RexiO Niuna Pro subscription and when refunds are available. Refunds are processed by Polar, our merchant of record.",
-};
+  path: "/refund",
+});
 
 export default function RefundPage() {
   return (
@@ -17,10 +20,11 @@ export default function RefundPage() {
       intro="Cancelling, refunds, and billing questions for RexiO Niuna Pro."
       updated="December 25, 2026"
     >
+      <JsonLd data={legalJsonLd("Refund Policy", "/refund")} />
       <section id="cancellation" aria-labelledby="cancellation-h">
         <h2 id="cancellation-h">1. Cancelling your subscription</h2>
         <p>
-          In-app cancellation is planned alongside paid checkout (roadmap 7b). Until then, cancel
+          Cancel
           by emailing <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>. Cancelling stops
           future renewals; you keep Pro features until the end of the period you already paid
           for. Afterwards your installation falls back to the Free plan automatically — nothing

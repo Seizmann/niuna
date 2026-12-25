@@ -291,6 +291,19 @@ Markers used in this document:
   for processing and are not stored by us. (Delivered 2026-12-25:
   /docs, /privacy, /terms, /refund are live with the support email
   shown on each.)
+- **DEFAULT (implemented 2026-12-25)** SEO/AEO for niuna.rexio.pro:
+  per-page canonical/OpenGraph/Twitter metadata with a generated
+  1200×630 social card, `sitemap.xml` (public routes only),
+  `robots.txt` disallowing `/api/` (the dashboard stays crawlable
+  so crawlers can read its `noindex` metadata), a web app manifest, `/llms.txt`, and a Schema.org
+  JSON-LD entity graph (SpritexAI as parent organization, RexiO as
+  the parent ecosystem brand, RexiO Niuna as the
+  SoftwareApplication with the real Free/Pro offers, Mohammad Sijan
+  as creator/founder with https://sijan.pro.bd, FAQPage mirroring
+  the visible FAQ verbatim, breadcrumbs on docs/legal pages, and
+  the open-source AGPL-3.0 source repository
+  (https://github.com/Seizmann/niuna) as `codeRepository`). No
+  ratings or reviews are claimed in structured data.
 
 ## 6. Admin — niuna-admin
 

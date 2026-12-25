@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 
 import { SiteFooter, SiteNav } from "@/components/site-chrome";
@@ -19,8 +20,17 @@ import {
   RefreshIcon,
   ShieldIcon,
 } from "@/components/icons";
+import { JsonLd } from "@/components/json-ld";
 import { Reveal } from "@/components/reveal";
-import { GITHUB_APP_URL } from "@/lib/site";
+import { homeJsonLd, pageMetadata } from "@/lib/seo";
+import { FAQ_ITEMS, GITHUB_APP_URL, SITE } from "@/lib/site";
+
+export const metadata: Metadata = pageMetadata({
+  title: "RexiO Niuna — AI code review for GitHub pull requests",
+  description: SITE.description,
+  path: "/",
+  absoluteTitle: true,
+});
 
 const freeFeatures = [
   "2 repositories",
@@ -40,6 +50,7 @@ const proFeatures = [
 export default function HomePage() {
   return (
     <main>
+      <JsonLd data={homeJsonLd()} />
       <header className="hero">
         <div className="wrap">
           <SiteNav />
@@ -247,6 +258,26 @@ export default function HomePage() {
         </div>
       </section>
 
+      <section className="section" id="faq" style={{ paddingTop: 0 }}>
+        <div className="wrap">
+          <Reveal>
+            <p className="eyebrow">FAQ</p>
+            <h2>Questions, answered</h2>
+            <p className="sub">
+              More detail in the <Link href="/docs">documentation</Link>.
+            </p>
+          </Reveal>
+          <dl className="faq-grid">
+            {FAQ_ITEMS.map(({ q, a }) => (
+              <div className="faq-item" key={q}>
+                <dt>{q}</dt>
+                <dd>{a}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      </section>
+
       <section className="section" id="docs" style={{ paddingTop: 0 }}>
         <div className="wrap">
           <Reveal>
@@ -260,9 +291,9 @@ export default function HomePage() {
                 <a className="btn btn-primary" href={GITHUB_APP_URL}>
                   <GithubIcon /> Install on GitHub — free
                 </a>
-                <a className="btn btn-ghost" href="#commands">
+                <Link className="btn btn-ghost" href="/docs">
                   Read the docs <ArrowIcon />
-                </a>
+                </Link>
               </div>
             </div>
           </Reveal>

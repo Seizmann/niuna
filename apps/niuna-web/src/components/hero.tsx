@@ -40,9 +40,10 @@ export function Hero() {
           <span className="grad">on every pull request.</span>
         </h1>
         <p className="lede">
-          Niuna reads each pull request, posts a summary with inline findings ranked by
-          severity, and re-checks your fixes on the next push — in English or Bangla. It only
-          comments: it never approves, requests changes, or pushes code.
+          RexiO Niuna is an AI code-review GitHub App by SpritexAI. It reads each pull request,
+          posts a summary with inline findings ranked by severity, and re-checks your fixes on
+          the next push — in English or Bangla. It only comments: it never approves, requests
+          changes, or pushes code.
         </p>
         <div className="hero-ctas">
           <a className="btn btn-primary" href={GITHUB_APP_URL}>

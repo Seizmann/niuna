@@ -177,7 +177,7 @@ footer{background:var(--ink);color:#c4d4ca;padding:64px 0 32px}
 .footer-grid{display:grid;grid-template-columns:2fr 1fr 1fr 1fr;gap:40px}
 footer .logo{color:#fff}
 footer p{color:#7e9488;line-height:1.6;font-size:14.5px;margin-top:16px;max-width:300px}
-footer h4{color:#fff;font-size:14.5px;margin-bottom:16px}
+footer h2{color:#fff;font-size:14.5px;margin-bottom:16px}
 footer ul{list-style:none;display:grid;gap:12px;font-size:14.5px}
 footer a:hover{color:#fff}
 .footer-bottom{border-top:1px solid var(--dark-line);margin-top:48px;padding-top:24px;color:#63786c;font-size:13px}
@@ -363,3 +363,10 @@ textarea.mono{font-family:var(--font-geist-mono),monospace;font-size:13.5px}
   .doc h2{margin-top:40px}
   .doc code{white-space:normal;word-break:break-word}
 }
+
+/* ---------- landing FAQ ---------- */
+.faq-grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+.faq-item{border:1px solid var(--line);border-radius:var(--radius);padding:24px;background:#fff}
+.faq-item dt{font-weight:600;font-size:17px;letter-spacing:-.01em;margin-bottom:10px}
+.faq-item dd{color:var(--muted);line-height:1.65;font-size:15.5px}
+@media(max-width:760px){.faq-grid{grid-template-columns:1fr}}
