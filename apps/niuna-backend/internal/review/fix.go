@@ -77,10 +77,7 @@ func fixPathAllowed(filename string) bool {
 		strings.HasPrefix(base, "credentials"):
 		return false
 	}
-	if isIgnoredByDefault(filename) {
-		return false
-	}
-	return true
+	return !isIgnoredByDefault(filename)
 }
 
 // validateFixEdits filters model edits to the eligible file set with
