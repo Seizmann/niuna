@@ -197,6 +197,15 @@ export function fetchBilling(installationId?: string | null): Promise<BillingRes
   return request(`/api/v1/dashboard/billing${installationQuery(installationId)}`);
 }
 
+export interface MeResponse {
+  user: DashboardUser;
+  installations: Installation[];
+}
+
+export function fetchMe(): Promise<MeResponse> {
+  return request("/api/v1/me");
+}
+
 export function fetchSettings(): Promise<SettingsResponse> {
   return request("/api/v1/dashboard/settings");
 }

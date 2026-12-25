@@ -1,6 +1,7 @@
 import Image from "next/image";
 import Link from "next/link";
 
+import { HeaderAuth } from "@/components/header-auth";
 import { Hero } from "@/components/hero";
 import {
   ArrowIcon,
@@ -20,7 +21,6 @@ import {
   ShieldIcon,
 } from "@/components/icons";
 import { Reveal } from "@/components/reveal";
-import { signInUrl } from "@/lib/api";
 import { GITHUB_APP_URL } from "@/lib/site";
 
 function Logo() {
@@ -61,9 +61,7 @@ export default function HomePage() {
               <a href="#pricing">Pricing</a>
               <a href="#docs">Docs</a>
             </div>
-            <a className="btn btn-ghost btn-nav" href={signInUrl("/dashboard")}>
-              <GithubIcon size={16} /> Sign in with GitHub
-            </a>
+            <HeaderAuth />
           </nav>
         </div>
         <Hero />

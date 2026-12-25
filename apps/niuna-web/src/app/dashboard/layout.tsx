@@ -12,6 +12,7 @@ import {
   SignInPrompt,
   useDashboard,
 } from "@/components/dashboard-provider";
+import { Avatar } from "@/components/avatar";
 import { CardIcon, FolderIcon, GearIcon, GridIcon } from "@/components/icons";
 import { formatDate, planLabel } from "@/lib/api";
 
@@ -28,10 +29,6 @@ const TITLES: Record<string, [string, string]> = {
   "/dashboard/billing": ["Billing", "Plan, usage and invoices"],
   "/dashboard/settings": ["Settings", "Account and installations"],
 };
-
-function initial(login: string | undefined): string {
-  return (login?.trim().charAt(0) || "N").toUpperCase();
-}
 
 function DashboardShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -86,9 +83,10 @@ function DashboardShell({ children }: { children: ReactNode }) {
               if (installations.length > 1) setMenuOpen((open) => !open);
             }}
           >
-            <span className="avatar" aria-hidden="true">
-              {initial(selected?.account_login ?? user?.login)}
-            </span>
+            <Avatar
+              login={selected?.account_login ?? user?.login}
+              avatarUrl={selected ? null : user?.avatar_url}
+            />
             <span>
               <b>{selected?.account_login ?? user?.login ?? "Niuna"}</b>
               <small>
@@ -112,9 +110,7 @@ function DashboardShell({ children }: { children: ReactNode }) {
                     selectInstallation(installation.id);
                   }}
                 >
-                  <span className="avatar" aria-hidden="true">
-                    {initial(installation.account_login)}
-                  </span>
+                  <Avatar login={installation.account_login} />
                   <span>
                     <b>{installation.account_login}</b>
                     <small>
@@ -176,7 +172,7 @@ function DashboardShell({ children }: { children: ReactNode }) {
           </div>
           <span className="plan-badge">{planLabel(plan)} plan</span>
           <span className="user-chip">
-            <span className="avatar" aria-hidden="true">{initial(user?.login)}</span>{" "}
+            <Avatar login={user?.login} avatarUrl={user?.avatar_url} size={28} />{" "}
             {user?.login ?? "Guest"}
           </span>
         </header>
