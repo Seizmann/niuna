@@ -1,13 +1,55 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useState } from "react";
 
-import { dashboardData, GITHUB_APP_URL, type ReviewLanguage } from "@/lib/mock-data";
+import {
+  ErrorPanel,
+  LoadingPanel,
+  SignInPrompt,
+  useApiData,
+  useDashboard,
+} from "@/components/dashboard-provider";
+import { ApiError, fetchSettings, logout, planLabel } from "@/lib/api";
+import { GITHUB_APP_URL } from "@/lib/site";
 
 export default function SettingsPage() {
-  const { account } = dashboardData;
-  const [language, setLanguage] = useState<ReviewLanguage>("en");
-  const [usageEmail, setUsageEmail] = useState(true);
+  const router = useRouter();
+  const { selected, selectInstallation } = useDashboard();
+  const { data, loading, error, reload } = useApiData(fetchSettings, null);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+
+  if (loading && !data) {
+    return <LoadingPanel label="Loading settings…" />;
+  }
+  if (error?.isUnauthorized) {
+    return <SignInPrompt returnTo="/dashboard/settings" />;
+  }
+  if (error) {
+    return <ErrorPanel error={error} onRetry={reload} />;
+  }
+  if (!data) {
+    return <LoadingPanel label="Loading settings…" />;
+  }
+  const { user, installations } = data;
+
+  const signOut = async () => {
+    setSigningOut(true);
+    setSignOutError(null);
+    try {
+      await logout();
+      router.push("/");
+      router.refresh();
+    } catch (caught) {
+      setSigningOut(false);
+      setSignOutError(
+        caught instanceof ApiError
+          ? caught.message
+          : "Sign-out failed. Please try again.",
+      );
+    }
+  };
 
   return (
     <div className="two-col">
@@ -15,60 +57,70 @@ export default function SettingsPage() {
         <h2 id="github-account">GitHub account</h2>
         <p className="panel-sub">Signed in with GitHub only</p>
         <div className="account-row">
-          <span className="avatar" aria-hidden="true">S</span>
+          <span className="avatar" aria-hidden="true">
+            {user.login.charAt(0).toUpperCase()}
+          </span>
           <div>
-            <b>{account.name}</b>
-            <small>@{account.login} · {account.email}</small>
+            <b>{user.display_name ?? user.login}</b>
+            <small>
+              @{user.login}
+              {user.email ? ` · ${user.email}` : ""}
+            </small>
           </div>
         </div>
-        {/* TODO(step-8b): real GitHub OAuth session sign-out. */}
-        <button type="button" className="btn btn-light">Sign out</button>
+        <button
+          type="button"
+          className="btn btn-light"
+          disabled={signingOut}
+          onClick={() => void signOut()}
+        >
+          {signingOut ? "Signing out…" : "Sign out"}
+        </button>
+        {signOutError ? (
+          <p className="form-note form-error" role="alert">
+            {signOutError}
+          </p>
+        ) : null}
       </section>
 
       <section className="panel" aria-labelledby="installations">
         <h2 id="installations">Installations</h2>
         <p className="panel-sub">Where Niuna is installed</p>
-        <div className="repo-item" aria-current="true">
-          <span className="row">
-            <b>Seizmann</b>
-            <span className="status">Active</span>
-          </span>
-          <p>Personal · Free · 2 active repos</p>
-        </div>
-        <div className="repo-item">
-          <span className="row">
-            <b>SpritexAI</b>
-            <a className="status" href={GITHUB_APP_URL}>Install</a>
-          </span>
-          <p>Organization · not installed yet</p>
-        </div>
-      </section>
-
-      <section className="panel" aria-labelledby="preferences">
-        <h2 id="preferences">Preferences</h2>
-        <p className="panel-sub">Applies to new repositories</p>
-        <div className="field">
-          <span className="field-label" id="default-language">Default review language</span>
-          <div className="segmented" role="group" aria-labelledby="default-language">
-            <button type="button" aria-pressed={language === "en"} onClick={() => setLanguage("en")}>
-              English
-            </button>
-            <button type="button" aria-pressed={language === "bn"} onClick={() => setLanguage("bn")}>
-              বাংলা
-            </button>
+        {installations.length === 0 ? (
+          <div className="repo-item">
+            <span className="row">
+              <b>No installation yet</b>
+              <a className="status" href={GITHUB_APP_URL}>Install</a>
+            </span>
+            <p>Install Niuna on your account or organization to get started</p>
           </div>
-        </div>
-        <div className="field toggle-row">
-          <span className="field-label">Email me when usage reaches 80% of my plan</span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={usageEmail}
-            aria-label="Email me when usage reaches 80% of my plan"
-            className="toggle"
-            onClick={() => setUsageEmail(!usageEmail)}
-          />
-        </div>
+        ) : (
+          installations.map((installation) => (
+            <button
+              key={installation.id}
+              type="button"
+              className="repo-item"
+              aria-current={installation.id === selected?.id ? "true" : undefined}
+              onClick={() => selectInstallation(installation.id)}
+            >
+              <span className="row">
+                <b>{installation.account_login}</b>
+                <span className="status">{installation.status}</span>
+              </span>
+              <p>
+                {installation.account_type === "organization"
+                  ? "Organization"
+                  : "Personal"}{" "}
+                · {planLabel(installation.plan)} ·{" "}
+                {installation.active_repositories} active{" "}
+                {installation.active_repositories === 1 ? "repo" : "repos"}
+              </p>
+            </button>
+          ))
+        )}
+        <a className="btn btn-dark" href={GITHUB_APP_URL}>
+          Add another installation on GitHub
+        </a>
       </section>
 
       <section className="panel danger" aria-labelledby="danger-zone">

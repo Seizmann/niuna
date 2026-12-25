@@ -15,7 +15,8 @@ declare
   t text;
   expected_tables text[] := array[
     'users', 'installations', 'repositories', 'usage_events',
-    'reviews', 'subscriptions', 'jobs', 'llm_models'
+    'reviews', 'subscriptions', 'jobs', 'llm_models',
+    'sessions', 'user_installations'
   ];
   expected_indexes text[] := array[
     'installations_account_idx', 'repositories_active_idx',
@@ -23,7 +24,8 @@ declare
     'usage_events_installation_status_completed_idx',
     'reviews_repository_idx',
     'subscriptions_provider_subscription_key', 'jobs_claim_idx',
-    'llm_models_tier_priority_idx'
+    'llm_models_tier_priority_idx', 'sessions_user_idx',
+    'user_installations_installation_idx'
   ];
   idx text;
 begin
@@ -125,6 +127,26 @@ begin
              where table_schema = 'public' and table_name = 'llm_models'
                and column_name in ('api_key', 'api_key_plaintext', 'key')) then
     raise exception 'llm_models must not have a plaintext key column';
+  end if;
+
+  -- Dashboard sign-in (step 8b): session token stored as hash only,
+  -- and no OAuth token column anywhere.
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'sessions'
+                   and column_name = 'token_hash' and data_type = 'text'
+                   and is_nullable = 'NO') then
+    raise exception 'sessions.token_hash must be non-null text';
+  end if;
+  if exists (select 1 from information_schema.columns
+             where table_schema = 'public'
+               and column_name in ('oauth_token', 'access_token',
+                                   'refresh_token', 'session_token')) then
+    raise exception 'OAuth/session token plaintext column found';
+  end if;
+  if not exists (select 1 from pg_constraint
+                 where conrelid = 'public.user_installations'::regclass
+                   and contype = 'p') then
+    raise exception 'user_installations has no primary key';
   end if;
 
   -- Unique GitHub IDs.
@@ -328,12 +350,55 @@ begin
     null; -- expected
   end;
 
+  -- Dashboard sign-in smoke: session + ownership mapping rows, hash
+  -- shape enforced, duplicate token hash rejected.
+  insert into public.sessions (user_id, token_hash, expires_at)
+  values (v_user, repeat('a', 64), now() + interval '30 days');
+  begin
+    insert into public.sessions (user_id, token_hash, expires_at)
+    values (v_user, repeat('a', 64), now() + interval '30 days');
+    raise exception 'duplicate session token_hash was not rejected';
+  exception when unique_violation then
+    null; -- expected
+  end;
+  begin
+    insert into public.sessions (user_id, token_hash, expires_at)
+    values (v_user, 'not-a-sha256-hash', now() + interval '30 days');
+    raise exception 'non-hash session token was not rejected';
+  exception when check_violation then
+    null; -- expected
+  end;
+  insert into public.user_installations
+    (user_id, installation_id, github_installation_id, account_login,
+     account_type, role)
+  values (v_user, v_installation, 2001, 'octocat-test', 'user', 'owner');
+  begin
+    insert into public.user_installations
+      (user_id, installation_id, github_installation_id, account_login,
+       account_type, role)
+    values (v_user, v_installation, 2001, 'octocat-test', 'user', 'admin');
+    raise exception 'invalid user_installations role was not rejected';
+  exception when check_violation or unique_violation then
+    null; -- expected
+  end;
+
   -- Cascade: deleting the installation removes its metadata.
   delete from public.installations where id = v_installation;
   select count(*) into v_count from public.repositories
   where installation_id = v_installation;
   if v_count <> 0 then
     raise exception 'repositories did not cascade on installation delete';
+  end if;
+  select count(*) into v_count from public.user_installations
+  where installation_id = v_installation;
+  if v_count <> 0 then
+    raise exception 'user_installations did not cascade on installation delete';
+  end if;
+  delete from public.users where id = v_user;
+  select count(*) into v_count from public.sessions
+  where user_id = v_user;
+  if v_count <> 0 then
+    raise exception 'sessions did not cascade on user delete';
   end if;
 end;
 $$;

@@ -4,7 +4,7 @@ import Image from "next/image";
 import { useEffect, useState } from "react";
 
 import { ArrowIcon, CheckIcon, GithubIcon } from "@/components/icons";
-import { GITHUB_APP_URL } from "@/lib/mock-data";
+import { GITHUB_APP_URL } from "@/lib/site";
 
 // Hero storyboard: headline + PR window -> review comment posts ->
 // warning + check complete, then rests on the final state.
