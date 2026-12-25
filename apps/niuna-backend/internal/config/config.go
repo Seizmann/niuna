@@ -72,6 +72,15 @@ type Config struct {
 	// redirect_uri is APIBaseURL + /api/v1/auth/github/callback and
 	// must match the callback URL registered on the GitHub App.
 	APIBaseURL string
+	// Polar billing (step 7b). All three are optional until the
+	// owner creates the Polar token/webhook/product wiring:
+	// billing endpoints answer 503 not_configured and
+	// /api/v1/meta reports billing_configured=false. Production
+	// does not hard-require them yet. Token and webhook secret
+	// are secrets: never logged.
+	PolarAccessToken   string
+	PolarWebhookSecret string
+	PolarProductIDPro  string
 }
 
 // GitHubAppConfigured reports whether app auth credentials are present.
@@ -86,6 +95,14 @@ func (c Config) WebhookConfigured() bool { return c.GitHubWebhookSecret != "" }
 func (c Config) AuthConfigured() bool {
 	return c.GitHubOAuthClientID != "" && c.GitHubOAuthClientSecret != ""
 }
+
+// BillingConfigured reports whether Polar checkout can run.
+func (c Config) BillingConfigured() bool {
+	return c.PolarAccessToken != "" && c.PolarProductIDPro != ""
+}
+
+// PolarWebhookConfigured reports whether Polar webhooks can be verified.
+func (c Config) PolarWebhookConfigured() bool { return c.PolarWebhookSecret != "" }
 
 // IsProduction reports whether the server runs in production mode.
 func (c Config) IsProduction() bool { return c.Env == "production" }
@@ -261,6 +278,14 @@ func loadFrom(getenv func(string) string) (Config, error) {
 			}
 			*base.dst = normalized
 		}
+	}
+
+	cfg.PolarAccessToken = strings.TrimSpace(getenv("POLAR_ACCESS_TOKEN"))
+	cfg.PolarWebhookSecret = strings.TrimSpace(getenv("POLAR_WEBHOOK_SECRET"))
+	cfg.PolarProductIDPro = strings.TrimSpace(getenv("POLAR_PRODUCT_ID_PRO"))
+	if (cfg.PolarAccessToken != "") != (cfg.PolarProductIDPro != "") {
+		return Config{}, fmt.Errorf(
+			"POLAR_ACCESS_TOKEN and POLAR_PRODUCT_ID_PRO must be set together")
 	}
 
 	if cfg.IsProduction() {

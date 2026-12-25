@@ -45,7 +45,10 @@ internal/buildinfo/ version/commit injected at build time
 | `GET /api/v1/dashboard/overview` | Plan, cycle usage/reset, repository counts, recent review metadata. Optional `installation_id`. |
 | `GET /api/v1/dashboard/repositories` | Installed repositories with settings for one installation. |
 | `PATCH /api/v1/dashboard/repositories/{id}` | Update `enabled`, `active`, `language` (`en`/`bn`), `ignore_paths`, `custom_instructions` (max 2000 chars). Activating beyond the free limit answers `409`. |
-| `GET /api/v1/dashboard/billing` | Plan, usage, subscription state, `polar_checkout_available` (false until step 7b). |
+| `GET /api/v1/dashboard/billing` | Plan, usage, subscription state, `polar_checkout_available` / `polar_portal_available`. |
+| `POST /api/v1/billing/checkout` | Create a Polar checkout session for the resolved installation; returns `checkout_url`. Session + CSRF; `503` until Polar env is set, `409` when already paid. |
+| `POST /api/v1/billing/portal` | Open the Polar customer portal for the installation; returns `portal_url`. Session + CSRF. |
+| `POST /webhooks/polar` | Polar billing webhook. Standard Webhooks signature-verified; idempotent on `webhook-id`. |
 | `GET /api/v1/dashboard/settings` | Signed-in user and installations with active-repository counts. |
 
 Unknown routes return a JSON `404`; wrong methods a JSON `405`. Every
@@ -369,7 +372,7 @@ and a human runs the deploy script on the home server.
 
 Free installations get 50 reviews per monthly cycle and 2 active
 repositories; paid installations get 500 and unlimited repositories
-(`installations.plan`; billing that flips the plan is step 7b). Every
+(`installations.plan`; Polar billing flips it, step 7b). Every
 auto review, incremental re-review, and command counts as 1;
 unknown/help/status commands are free.
 
@@ -473,3 +476,37 @@ In order, after this step is merged and deployed:
    authorize, and confirm the dashboard shows your installations,
    usage, and repositories. Sign out from Settings and confirm the
    dashboard asks you to sign in again.
+
+
+## Polar billing (step 7b)
+
+Pro checkout runs on Polar (merchant of record). The dashboard
+creates a hosted checkout session per installation; Polar webhooks
+keep `installations.plan` and the `subscriptions` table in sync.
+
+Owner setup (values go in the home-server `.env` only):
+
+1. `POLAR_ACCESS_TOKEN` — Polar dashboard → Settings → API Keys →
+   create a token with `checkouts:write` and
+   `customer_sessions:write` scopes.
+2. `POLAR_PRODUCT_ID_PRO` — Polar dashboard → Products → RexiO
+   Niuna Pro → copy the product ID.
+3. `POLAR_WEBHOOK_SECRET` — Polar dashboard → Settings → Webhooks →
+   Add Endpoint: URL `https://niuna-api.rexio.pro/webhooks/polar`,
+   format Raw, events `subscription.created`, `subscription.updated`,
+   `subscription.active`, `subscription.canceled`,
+   `subscription.uncanceled`, `subscription.revoked`,
+   `order.created`, `order.paid`, `order.refunded`. Copy the
+   signing secret shown once at creation.
+4. Redeploy; `GET /api/v1/meta` then reports
+   `billing_configured: true`.
+
+Behaviour: active/trialing/past-due subscriptions set plan `paid`
+with the usage cycle anchored on the subscription period start;
+cancellation keeps Pro until period end (`subscription.revoked`
+downgrades to free). Events are idempotent on `webhook-id`
+(`billing_events` ledger, no payloads/PII stored). A downgrade
+only applies when our own subscription row exists, so a manually
+granted paid plan is never downgraded by a foreign event. Until
+the env values are set, billing endpoints answer
+`503 not_configured` and the rest of the backend runs normally.

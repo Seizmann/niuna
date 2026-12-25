@@ -20,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/billing"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/buildinfo"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/config"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/dashboard"
@@ -154,6 +155,26 @@ func run() error {
 		allowedOrigins = append(allowedOrigins,
 			"http://localhost:3000", "http://127.0.0.1:3000")
 	}
+	// Polar billing (step 7b). Unconfigured is graceful: checkout
+	// answers 503 and meta reports billing_configured=false until
+	// the owner sets the Polar env values.
+	polarClient := &billing.Client{
+		AccessToken: cfg.PolarAccessToken,
+		ProductID:   cfg.PolarProductIDPro,
+	}
+	if cfg.BillingConfigured() {
+		logger.Info("polar billing configured")
+	} else {
+		logger.Warn("polar billing not configured; " +
+			"set POLAR_ACCESS_TOKEN and POLAR_PRODUCT_ID_PRO to enable checkout")
+	}
+	var polarWebhook http.Handler
+	if pool != nil && cfg.PolarWebhookConfigured() {
+		polarWebhook = billing.NewWebhookHandler(
+			cfg.PolarWebhookSecret, billing.NewDBStore(pool.Pool), logger)
+	} else {
+		polarWebhook = billing.NewWebhookHandler(cfg.PolarWebhookSecret, nil, logger)
+	}
 	dashboardAPI := dashboard.New(dashboard.Options{
 		Store:          dashboardStore,
 		GitHub:         oauthClient,
@@ -165,6 +186,7 @@ func run() error {
 		SecureCookies: cfg.IsProduction() ||
 			strings.HasPrefix(cfg.APIBaseURL, "https://"),
 		AllowedOrigins: allowedOrigins,
+		Billing:        polarBilling{client: polarClient, webBaseURL: cfg.WebBaseURL},
 		Logger:         logger,
 	})
 
@@ -174,6 +196,8 @@ func run() error {
 			Env: cfg.Env, DB: pinger, Webhook: webhookHandler,
 			GitHubAppConfigured: cfg.GitHubAppConfigured(),
 			AuthConfigured:      cfg.AuthConfigured(),
+			PolarWebhook:        polarWebhook,
+			BillingConfigured:   cfg.BillingConfigured(),
 			API:                 dashboardAPI,
 			Logger:              logger,
 		}),
@@ -206,6 +230,38 @@ func run() error {
 		}
 		return nil
 	}
+}
+
+// polarBilling adapts internal/billing to the dashboard boundary,
+// building the success/return URLs from the website origin.
+type polarBilling struct {
+	client     *billing.Client
+	webBaseURL string
+}
+
+func (b polarBilling) Configured() bool { return b.client.Configured() }
+
+func (b polarBilling) CreateCheckout(
+	ctx context.Context, installation dashboard.Installation, user dashboard.User,
+) (string, error) {
+	email := ""
+	if user.Email != nil {
+		email = *user.Email
+	}
+	return b.client.CreateCheckout(ctx, billing.CheckoutRequest{
+		InstallationID:       installation.ID,
+		GitHubInstallationID: installation.GitHubInstallationID,
+		UserID:               user.ID,
+		CustomerEmail:        email,
+		SuccessURL:           b.webBaseURL + "/dashboard/billing?checkout=success",
+		ReturnURL:            b.webBaseURL + "/dashboard/billing",
+	})
+}
+
+func (b polarBilling) CreatePortalSession(
+	ctx context.Context, installation dashboard.Installation,
+) (string, error) {
+	return b.client.CreatePortalSession(ctx, installation.ID)
 }
 
 func workerID() string {

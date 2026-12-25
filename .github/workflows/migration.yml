@@ -59,7 +59,7 @@ jobs:
         run: |
           psql -v ON_ERROR_STOP=1 -Atc \
             "select count(*) from pg_tables where schemaname = 'public';" \
-            | grep -qx '10'
+            | grep -qx '11'
           psql -v ON_ERROR_STOP=1 -Atc \
             "select bool_and(relrowsecurity) from pg_class
              where relnamespace = 'public'::regnamespace

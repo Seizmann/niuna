@@ -76,8 +76,30 @@ Markers used in this document:
   (merchant of record, Bangladesh payout, $10 minimum manual payout).
   Paddle was rejected for its $100 minimum monthly payout; Stripe
   does not support Bangladesh merchants; Lemon Squeezy closed to new
-  sellers on 2026-11-16. Checkout itself is step 7b; until then the
-  dashboard reports `polar_checkout_available: false`.
+  sellers on 2026-11-16. Polar organization SpritexAI was approved
+  2026-12-25 (identity verified, payout connected) with the
+  "RexiO Niuna Pro" $9/month product created.
+- **DEFAULT (implemented step 7b)** Checkout is a Polar hosted
+  session created per installation from the dashboard
+  (`POST /api/v1/billing/checkout`, ownership-checked); checkout
+  metadata (`github_installation_id`, `installation_id`, `user_id`)
+  maps webhook events back to the installation, and
+  `external_customer_id` is the installation UUID so the Polar
+  customer portal (`POST /api/v1/billing/portal`) opens per
+  installation. `POST /webhooks/polar` verifies the Standard
+  Webhooks signature (both Polar key derivations), is idempotent
+  on `webhook-id` via the `billing_events` ledger (no payloads or
+  PII stored), and syncs `subscriptions` + `installations.plan`:
+  active/trialing/past_due → paid with the cycle anchored on the
+  subscription period start; `subscription.canceled` keeps Pro to
+  period end; `subscription.revoked` → free with a fresh cycle.
+  A downgrade only applies when our own subscription row exists,
+  so manually-granted paid plans (owner/beta) are never
+  downgraded by foreign events. Billing env
+  (`POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`,
+  `POLAR_PRODUCT_ID_PRO`) is optional until wired: endpoints
+  answer `503 not_configured` and meta reports
+  `billing_configured: false`.
 - **DEFAULT** No free trial and no annual plan in v1.
 - **DEFAULT** Cancellation keeps the paid plan until the end of the
   paid cycle, then the installation falls back to free limits.
@@ -394,8 +416,9 @@ Order is a **DEFAULT** proposal; Sijan approves the final order.
 6. Commands: `review`, `explain`, `summary` with author/collaborator
    permission checks. (Implemented 2026-12-24; see section 4.)
 7. Plans and limits: usage counting, cycle reset, free repo limit,
-   limit comments (7a, implemented), paid plan billing with the
-   chosen payment provider (7b).
+   limit comments (7a, implemented), Polar billing checkout +
+   webhook plan sync (7b, implemented; owner env wiring to go
+   live).
 8. Website: landing, pricing, GitHub sign-in, dashboard with usage
    and per-repo settings, docs, privacy/terms. (8a landing +
    dashboard UI implemented per the owner's Figma design; 8b wires
@@ -420,8 +443,8 @@ Order is a **DEFAULT** proposal; Sijan approves the final order.
 
 ## 12. Open decisions
 
-1. Payment provider: Polar (decided by Sijan 2026-12-25; checkout
-   is step 7b).
+1. Payment provider: Polar (decided by Sijan 2026-12-25;
+   organization approved and checkout implemented in step 7b).
 2. Monthly LLM budget ceiling. (Provider/models decided 2026-12-24:
    custom OpenAI-compatible provider, database-based config.)
 3. Who implements the code (deferred by Sijan).

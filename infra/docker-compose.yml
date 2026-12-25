@@ -28,6 +28,10 @@ services:
       GITHUB_OAUTH_CLIENT_ID: ${GITHUB_OAUTH_CLIENT_ID:-}
       GITHUB_OAUTH_CLIENT_SECRET: ${GITHUB_OAUTH_CLIENT_SECRET:-}
       COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
+      # Polar billing (step 7b); empty until the owner wires it.
+      POLAR_ACCESS_TOKEN: ${POLAR_ACCESS_TOKEN:-}
+      POLAR_WEBHOOK_SECRET: ${POLAR_WEBHOOK_SECRET:-}
+      POLAR_PRODUCT_ID_PRO: ${POLAR_PRODUCT_ID_PRO:-}
     ports:
       - "127.0.0.1:${PORT:-8080}:${PORT:-8080}"
     healthcheck:

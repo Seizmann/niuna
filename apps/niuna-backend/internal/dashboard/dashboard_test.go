@@ -628,3 +628,84 @@ func TestParseIgnorePathsCaps(t *testing.T) {
 		t.Fatal("control character in ignore path accepted")
 	}
 }
+
+// --- Polar billing (step 7b) ---
+
+type fakeBilling struct{ configured bool }
+
+func (f fakeBilling) Configured() bool { return f.configured }
+func (f fakeBilling) CreateCheckout(_ context.Context, inst Installation, _ User) (string, error) {
+	return "https://polar.sh/checkout/" + inst.ID, nil
+}
+func (f fakeBilling) CreatePortalSession(_ context.Context, inst Installation) (string, error) {
+	return "https://polar.sh/portal/" + inst.ID, nil
+}
+
+func billingHandler(configured bool) http.Handler {
+	return New(Options{
+		Store:          newFakeStore(),
+		AuthConfigured: true,
+		WebBaseURL:     "https://niuna.rexio.pro",
+		APIBaseURL:     "https://niuna-api.rexio.pro",
+		AllowedOrigins: []string{"https://niuna.rexio.pro"},
+		Billing:        fakeBilling{configured: configured},
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now: func() time.Time {
+			return time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+		},
+	})
+}
+
+func csrfAuthed(req *http.Request) {
+	authed(req)
+	req.Header.Set(csrfHeader, csrfHeaderValue)
+}
+
+func TestBillingCheckout(t *testing.T) {
+	h := billingHandler(true)
+
+	// Unauthenticated: 401.
+	rec := request(t, h, http.MethodPost, "/api/v1/billing/checkout", "", func(req *http.Request) {
+		req.Header.Set(csrfHeader, csrfHeaderValue)
+	})
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated checkout = %d", rec.Code)
+	}
+	// Owned free installation: checkout URL.
+	rec = request(t, h, http.MethodPost,
+		"/api/v1/billing/checkout?installation_id=inst-1", "", csrfAuthed)
+	if rec.Code != http.StatusOK || decode(t, rec)["checkout_url"] != "https://polar.sh/checkout/inst-1" {
+		t.Fatalf("checkout = %d", rec.Code)
+	}
+	// Someone else's installation: 404, no existence leak.
+	rec = request(t, h, http.MethodPost,
+		"/api/v1/billing/checkout?installation_id=inst-other", "", csrfAuthed)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("foreign installation checkout = %d", rec.Code)
+	}
+	// Already paid: 409.
+	rec = request(t, h, http.MethodPost,
+		"/api/v1/billing/checkout?installation_id=inst-2", "", csrfAuthed)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("already-paid checkout = %d", rec.Code)
+	}
+	// Portal for owned installation.
+	rec = request(t, h, http.MethodPost,
+		"/api/v1/billing/portal?installation_id=inst-2", "", csrfAuthed)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("portal = %d", rec.Code)
+	}
+	// Billing state reports checkout availability.
+	rec = request(t, h, http.MethodGet, "/api/v1/dashboard/billing", "", authed)
+	if decode(t, rec)["polar_checkout_available"] != true {
+		t.Fatal("polar_checkout_available should be true when configured")
+	}
+}
+
+func TestBillingCheckoutNotConfigured(t *testing.T) {
+	h := billingHandler(false)
+	rec := request(t, h, http.MethodPost, "/api/v1/billing/checkout", "", csrfAuthed)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unconfigured checkout = %d", rec.Code)
+	}
+}

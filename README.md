@@ -189,7 +189,8 @@ Each step lands as its own branch and pull request with human review.
   checks
 - [x] **7a. Plans and limits enforcement** — race-safe usage limits,
   cycle reset, limit comments
-- [ ] **7b. Billing** — paid plan with the chosen payment provider
+- [x] **7b. Billing** — Polar checkout + customer portal from the
+  dashboard, signed webhook plan sync (owner env wiring to go live)
 - [ ] **8. Website** — 8a landing + dashboard UI per Figma design;
   8b GitHub sign-in + live dashboard data; 8c docs, privacy, terms,
   and refund pages live at /docs, /privacy, /terms, /refund
