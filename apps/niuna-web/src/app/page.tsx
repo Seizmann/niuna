@@ -255,7 +255,7 @@ export default function HomePage() {
             </Reveal>
             <Reveal delay={80}>
               <article className="price-card pro" style={{ height: "100%" }}>
-                <h3>Pro <span className="popular">MOST POPULAR</span></h3>
+                <h3>Pro <span className="popular">Most popular</span></h3>
                 <p className="price">$9 <small>/ month, per installation</small></p>
                 <ul>
                   {proFeatures.map((f) => (
@@ -296,7 +296,7 @@ export default function HomePage() {
           <div className="footer-grid">
             <div>
               <Logo />
-              <p>An autonomous GitHub agent — within the boundaries you define.</p>
+              <p>A second reviewer on every pull request. Comments only, in English or Bangla.</p>
             </div>
             <nav aria-label="Product">
               <h4>Product</h4>

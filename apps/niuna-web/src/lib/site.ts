@@ -1,6 +1,6 @@
 export const site = {
   name: "RexiO Niuna",
   description:
-    "An autonomous GitHub agent that understands your codebase, reviews your changes, verifies your fixes, and takes action within the boundaries you define. It only comments — it never approves and never requests changes.",
+    "A second reviewer on every pull request. Niuna posts a summary with inline findings ranked by severity, in English or Bangla. It only comments — it never approves, requests changes, or pushes code.",
   status: "in beta",
 } as const;

@@ -6,8 +6,8 @@ import { useEffect, useState } from "react";
 import { ArrowIcon, CheckIcon, GithubIcon } from "@/components/icons";
 import { GITHUB_APP_URL } from "@/lib/mock-data";
 
-// Hero storyboard from the Figma design: glow/nav -> headline + PR window
-// -> review comment posts -> warning + check complete, then loops.
+// Hero storyboard: headline + PR window -> review comment posts ->
+// warning + check complete, then rests on the final state.
 // Mobile and reduced-motion users get the final state with a light fade.
 export function Hero() {
   const [stage, setStage] = useState(0);
@@ -22,7 +22,7 @@ export function Hero() {
     let timer: ReturnType<typeof setTimeout>;
     const run = (next: number) => {
       setStage(next);
-      timer = setTimeout(() => run(next >= 3 ? 1 : next + 1), next >= 3 ? 5200 : 1100);
+      if (next < 3) timer = setTimeout(() => run(next + 1), 900);
     };
     timer = setTimeout(() => run(1), 250);
     return () => clearTimeout(timer);
@@ -35,14 +35,14 @@ export function Hero() {
           <i aria-hidden="true" /> Now in beta — free for your first 2 repositories
         </p>
         <h1>
-          An autonomous GitHub agent
+          A second reviewer
           <br />
-          <span className="grad">that reviews your changes.</span>
+          <span className="grad">on every pull request.</span>
         </h1>
         <p className="lede">
-          Niuna understands your codebase, reviews your changes, verifies your fixes, and takes
-          action within the boundaries you define. It only comments — it never approves or
-          requests changes.
+          Niuna reads each pull request, posts a summary with inline findings ranked by
+          severity, and re-checks your fixes on the next push — in English or Bangla. It only
+          comments: it never approves, requests changes, or pushes code.
         </p>
         <div className="hero-ctas">
           <a className="btn btn-primary" href={GITHUB_APP_URL}>
@@ -82,7 +82,7 @@ export function Hero() {
             </div>
             <div className={`pr-anim${stage >= 3 ? " on" : ""}`}>
               <div className="warn-card">
-                <span className="warn-tag">WARNING</span>
+                <span className="warn-tag">Warning</span>
                 <span className="warn-file">src/limiter.ts:42</span>
                 <p>
                   Window reset uses local time; use a monotonic clock so NTP jumps cannot reopen

@@ -10,10 +10,10 @@ const geistMono = Geist_Mono({ subsets: ["latin"], variable: "--font-geist-mono"
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://niuna.rexio.pro"),
-  title: { default: "RexiO Niuna — Autonomous GitHub code review", template: "%s · RexiO Niuna" },
+  title: { default: "RexiO Niuna — AI code review for GitHub pull requests", template: "%s · RexiO Niuna" },
   description: site.description,
   openGraph: {
-    title: "RexiO Niuna — Autonomous GitHub code review",
+    title: "RexiO Niuna — AI code review for GitHub pull requests",
     description: site.description,
     url: "https://niuna.rexio.pro",
     siteName: site.name,

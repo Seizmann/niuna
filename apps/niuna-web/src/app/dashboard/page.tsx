@@ -58,7 +58,7 @@ export default function DashboardOverviewPage() {
         </section>
 
         <aside className="go-pro" aria-labelledby="go-pro">
-          <span className="popular">MOST POPULAR</span>
+          <span className="popular">Most popular</span>
           <h2 id="go-pro">Go Pro</h2>
           <p className="price">$9 <small>/ month per installation</small></p>
           <ul>

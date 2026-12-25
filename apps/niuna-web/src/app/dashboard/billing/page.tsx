@@ -37,7 +37,7 @@ export default function BillingPage() {
         </section>
 
         <section className="go-pro" aria-labelledby="pro-plan">
-          <span className="popular">MOST POPULAR</span>
+          <span className="popular">Most popular</span>
           <h2 id="pro-plan">Pro</h2>
           <p className="price">$9 <small>/ month per installation</small></p>
           <ul>
