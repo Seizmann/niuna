@@ -169,7 +169,11 @@ Markers used in this document:
   right after a failed claim may wait out the cache). GitHub-side
   verification failures answer a retryable
   `503 {"error":"star_verification_failed"}`, never a bare
-  internal error. Not starred:
+  internal error. Known boundary: scans cap at 50 pages (5,000
+  entries); the public list is newest-first so a fresh trial star
+  verifies on the first pages, but an account whose trial star is
+  buried beyond 5,000 newer stars stays inconclusive. Not
+  starred:
   `403 {"error":"star_required","repo_url":"https://github.com/Seizmann/niuna"}`.
   Success: `200 {"trial":{"claimed_at":…,"ends_at":…,"active":true,"days_left":7}}`
   via one atomic conditional update (race-safe).

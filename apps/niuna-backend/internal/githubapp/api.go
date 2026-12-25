@@ -648,15 +648,34 @@ func (c *Client) HasStarred(ctx context.Context, repoFullName string,
 	if err == nil {
 		return starred, nil
 	}
-	if login == "" {
+	if login == "" || !starFallbackAllowed(err) {
 		return false, err
 	}
-	// Expected GitHub failures on the installation path (403/404:
-	// app not installed on the trial repo, permission not yet
-	// re-approved) degrade to the public list. Rate limits and
-	// transient failures also try the public list, which has its
-	// own budget; if both fail, the public error is returned.
 	return c.hasStarredPublic(ctx, repoFullName, login)
+}
+
+// errStarScanIncomplete marks a pagination scan that hit the page
+// cap without a match: verification is inconclusive, not negative.
+var errStarScanIncomplete = errors.New("cannot verify star")
+
+// starFallbackAllowed reports whether an installation-path failure
+// may degrade to the public starred list: expected GitHub answers
+// (403 permission, 404 app not installed on the trial repo, rate
+// limit, 5xx), network failures, and an incomplete stargazer scan
+// (the public list is newest-first, so a just-starred trial repo
+// is found early). Local integrity failures — pagination URL
+// mismatch, unparsable responses — never degrade silently.
+func starFallbackAllowed(err error) bool {
+	if errors.Is(err, errStarScanIncomplete) || IsRateLimited(err) ||
+		IsForbidden(err) || IsNotFound(err) {
+		return true
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode >= 500
+	}
+	var netErr *url.Error
+	return errors.As(err, &netErr)
 }
 
 // hasStarredViaRepoInstallation paginates the trial repository's
@@ -676,8 +695,8 @@ func (c *Client) hasStarredViaRepoInstallation(ctx context.Context,
 	for page := 1; ; page++ {
 		if page > MaxStargazerPages {
 			return false, fmt.Errorf(
-				"list stargazers: more than %d pages (%d stargazers); cannot verify star",
-				MaxStargazerPages, MaxStargazerPages*100)
+				"list stargazers: more than %d pages (%d stargazers): %w",
+				MaxStargazerPages, MaxStargazerPages*100, errStarScanIncomplete)
 		}
 		body, link, err := c.getPage(ctx, "list stargazers", next, token)
 		if err != nil {
@@ -712,9 +731,14 @@ func (c *Client) hasStarredPublic(ctx context.Context,
 		"/starred?per_page=100"
 	for page := 1; ; page++ {
 		if page > MaxStargazerPages {
+			// Newest-first ordering means a trial star lands on
+			// the first pages; the cap only binds accounts with
+			// >5,000 older stars and no recent trial star, for
+			// whom verification stays inconclusive (documented
+			// boundary in REQUIREMENT.md).
 			return false, fmt.Errorf(
-				"list starred repositories: more than %d pages; cannot verify star",
-				MaxStargazerPages)
+				"list starred repositories: more than %d pages: %w",
+				MaxStargazerPages, errStarScanIncomplete)
 		}
 		body, link, err := c.getPage(ctx, "list starred repositories", next, "")
 		if err != nil {

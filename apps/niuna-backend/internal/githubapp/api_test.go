@@ -366,3 +366,47 @@ func TestHasStarredRateLimited(t *testing.T) {
 		t.Fatalf("rate limit error = %v, want IsRateLimited", err)
 	}
 }
+
+func TestHasStarredNoLoginReturnsOriginalError(t *testing.T) {
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/repos/Seizmann/niuna/installation": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(
+				`{"message":"Resource not accessible by integration"}`))
+		},
+	})
+	_, err := client.HasStarred(context.Background(),
+		"Seizmann/niuna", 1001, "")
+	if !IsForbidden(err) {
+		t.Fatalf("no-login error = %v, want forbidden", err)
+	}
+}
+
+// TestHasStarredPaginationMismatchDoesNotFallBack: a Link header
+// pointing at another host is an integrity failure; verification
+// must surface it, not silently continue on the public path.
+func TestHasStarredPaginationMismatchDoesNotFallBack(t *testing.T) {
+	publicCalled := false
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/repos/Seizmann/niuna/installation": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"id":99}`))
+		},
+		"/repos/Seizmann/niuna/stargazers": func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Link",
+				`<https://evil.example/stargazers?page=2>; rel="next"`)
+			_, _ = w.Write([]byte(`[{"id":7}]`))
+		},
+		"/users/octo/starred": func(w http.ResponseWriter, r *http.Request) {
+			publicCalled = true
+			_, _ = w.Write([]byte(`[{"full_name":"Seizmann/niuna"}]`))
+		},
+	})
+	_, err := client.HasStarred(context.Background(),
+		"Seizmann/niuna", 1001, "octo")
+	if err == nil || !strings.Contains(err.Error(), "unexpected pagination URL") {
+		t.Fatalf("pagination mismatch error = %v", err)
+	}
+	if publicCalled {
+		t.Fatal("public fallback must not run on pagination mismatch")
+	}
+}
