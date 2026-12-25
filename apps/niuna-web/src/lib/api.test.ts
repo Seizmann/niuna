@@ -65,6 +65,41 @@ describe("dashboard requests", () => {
     });
   });
 
+  it("sends the autonomy toggles in the PATCH body", async () => {
+    const fetchMock = stubFetch(Response.json({ repository: { id: "repo-1" } }));
+    await patchRepository("repo-1", {
+      auto_fix: true,
+      auto_approve: true,
+      auto_merge: false,
+    });
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({
+      auto_fix: true,
+      auto_approve: true,
+      auto_merge: false,
+    });
+  });
+
+  it("flags the free-plan Pro gating error for the toast", async () => {
+    stubFetch(
+      Response.json(
+        {
+          error: {
+            code: "pro_feature_required",
+            message: "auto-approve and auto-merge are Pro features",
+          },
+        },
+        { status: 403 },
+      ),
+    );
+    const error = await patchRepository("repo-1", { auto_merge: true }).catch(
+      (e: unknown) => e,
+    );
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).status).toBe(403);
+    expect((error as ApiError).isProFeatureRequired).toBe(true);
+  });
+
   it("posts logout with the CSRF header", async () => {
     const fetchMock = stubFetch(Response.json({ status: "signed_out" }));
     await logout();

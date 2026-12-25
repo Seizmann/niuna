@@ -68,6 +68,12 @@ export interface RepositorySettings {
   ignore_paths: string[];
   custom_instructions: string | null;
   installation_id: string;
+  // Autonomy boundaries (2026-12-25): per-repository opt-in
+  // toggles, all default false. auto_fix is Free and Pro;
+  // auto_approve and auto_merge are Pro only.
+  auto_fix: boolean;
+  auto_approve: boolean;
+  auto_merge: boolean;
 }
 
 export interface RepositoriesResponse {
@@ -106,6 +112,11 @@ export interface RepositoryPatch {
   language?: ReviewLanguage;
   ignore_paths?: string[];
   custom_instructions?: string | null;
+  // Enabling auto_approve/auto_merge on the free plan answers
+  // 403 `pro_feature_required`; disabling always works.
+  auto_fix?: boolean;
+  auto_approve?: boolean;
+  auto_merge?: boolean;
 }
 
 /** Error from the backend API, carrying its HTTP status and code. */
@@ -122,6 +133,11 @@ export class ApiError extends Error {
 
   get isUnauthorized(): boolean {
     return this.status === 401;
+  }
+
+  /** Enabling a Pro-only autonomy toggle on the free plan. */
+  get isProFeatureRequired(): boolean {
+    return this.status === 403 && this.code === "pro_feature_required";
   }
 }
 
