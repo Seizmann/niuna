@@ -91,6 +91,15 @@ button{font:inherit;cursor:pointer}
 .stat span{display:block;color:#8fa89a;font-size:13.5px;margin-top:8px}
 @media(max-width:760px){.stats{grid-template-columns:1fr 1fr;gap:32px 0}.stat:nth-child(3){border-left:none}}
 
+/* demo video */
+.demo-video-section{padding-bottom:0}
+.demo-video-frame{max-width:1040px;margin:0 auto}
+.demo-video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:var(--ink);border:1px solid var(--line);border-radius:16px;box-shadow:0 24px 64px rgba(6,16,12,.16)}
+.demo-video-frame figcaption{color:var(--muted);font-size:14px;text-align:center;margin-top:16px;line-height:1.6}
+.demo-transcript{display:inline}
+.demo-transcript summary{display:inline;cursor:pointer;color:#0a8a5f;font-weight:500}
+.demo-transcript p{max-width:760px;margin:12px auto 0;text-align:left}
+
 /* bento */
 .bento{display:grid;grid-template-columns:repeat(3,1fr);gap:20px}
 .card{background:#fff;border:1px solid var(--line);border-radius:var(--radius);padding:28px;box-shadow:0 1px 2px rgba(6,16,12,.05);transition:border-color .15s}
