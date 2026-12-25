@@ -2,6 +2,7 @@ import Image from "next/image";
 import Link from "next/link";
 
 import { HeaderAuth } from "@/components/header-auth";
+import { Wordmark } from "@/components/wordmark";
 import {
   ENTITIES,
   GITHUB_APP_URL,
@@ -15,7 +16,7 @@ function Logo() {
   return (
     <Link className="logo" href="/" aria-label="RexiO Niuna home">
       <Image src="/niuna-avatar.png" alt="" width={34} height={34} />
-      RexiO Niuna
+      <Wordmark />
     </Link>
   );
 }

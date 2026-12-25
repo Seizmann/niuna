@@ -44,6 +44,11 @@ Markers used in this document:
   then public launch.
 - **DECISION** Bot avatar/logo: B2 Solid Bubble, chosen by Sijan
   2026-12-24, uploaded at registration.
+- **DECISION** Wordmark: "Niuna." in Fraunces serif with an emerald
+  period (W4 Premium serif, chosen by Sijan 2026-12-25 from six
+  options). The visual lockup drops the "RexiO" prefix; the product
+  name in copy, titles, and the GitHub App stays "RexiO Niuna".
+  Transparent lockup/wordmark assets live in `assets/`.
 - **DECISION** The name "RexiO Niuna" was available; the App is
   registered under SpritexAI (slug `rexio-niuna`, ID 6379903),
   verified live 2026-12-24.

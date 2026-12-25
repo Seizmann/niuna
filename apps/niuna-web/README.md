@@ -106,7 +106,10 @@ only — no secrets on Vercel. Merges to `main` deploy automatically.
 ---
 
 <p align="center">
-  <img src="../../assets/niuna-avatar.png" alt="RexiO Niuna avatar" width="64"><br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../assets/niuna-lockup-dark.png">
+    <img src="../../assets/niuna-lockup-light.png" alt="Niuna" width="220">
+  </picture><br>
   <strong>RexiO Niuna</strong> — built by
   <a href="https://github.com/SpritexAI">SpritexAI</a> ·
   <a href="https://niuna.rexio.pro">niuna.rexio.pro</a>

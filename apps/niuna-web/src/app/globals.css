@@ -31,6 +31,8 @@ button{font:inherit;cursor:pointer}
 .nav{display:flex;align-items:center;justify-content:space-between;padding:24px 0}
 .logo{display:flex;align-items:center;gap:8px;font-weight:600;font-size:18px;letter-spacing:-.01em}
 .logo img{border-radius:8px}
+.wordmark{font-family:var(--font-fraunces),Georgia,serif;font-weight:600;font-size:1.28em;letter-spacing:0;line-height:1}
+.wordmark-dot{color:var(--emerald-bright,#10b981)}
 .nav-links{display:flex;gap:32px;color:#c4d4ca;font-size:15px}
 .nav-links a:hover{color:#fff}
 .btn{display:inline-flex;align-items:center;gap:8px;border-radius:10px;padding:12px 20px;font-weight:500;font-size:15px;border:1px solid transparent;transition:background .15s,border-color .15s,color .15s,transform .15s}
@@ -212,7 +214,7 @@ footer a:hover{color:#fff}
 .side-brand .logo{color:#fff;min-width:0;flex:1}
 .brand-text{display:flex;flex-direction:column;line-height:1.15;min-width:0}
 .brand-text b{font-size:16.5px;letter-spacing:-.01em;white-space:nowrap}
-.brand-text span{color:var(--emerald-bright);font-family:var(--font-geist-mono),monospace;font-size:10.5px;letter-spacing:.18em;text-transform:uppercase}
+.brand-text>span{color:var(--emerald-bright);font-family:var(--font-geist-mono),monospace;font-size:10.5px;letter-spacing:.18em;text-transform:uppercase}
 .side-toggle{border:1px solid var(--dark-line);color:#8fa89a;width:28px;height:28px;margin-left:auto}
 .dash-collapsed .side-brand{flex-direction:column;gap:12px;padding-bottom:16px}
 .dash-collapsed .side-brand .logo{flex:none}

@@ -106,7 +106,10 @@ redirect, so there is no open-redirect surface.
 ---
 
 <p align="center">
-  <img src="../../assets/niuna-avatar.png" alt="RexiO Niuna avatar" width="64"><br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../assets/niuna-lockup-dark.png">
+    <img src="../../assets/niuna-lockup-light.png" alt="Niuna" width="220">
+  </picture><br>
   <strong>Niuna Console</strong> — built by
   <a href="https://github.com/SpritexAI">SpritexAI</a>
 </p>

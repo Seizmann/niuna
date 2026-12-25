@@ -186,3 +186,13 @@ Can be defaults in REQUIREMENT.md, confirm later:
   list adapted to this stack, database schema, API design.
 - Marketplace listing later or not; self-hosting offer or not.
 - Feedback mechanism on review comments (useful/not useful).
+
+## Wordmark decision (2026-12-25)
+
+54. **Niuna wordmark**: six options designed in Figma (Identity &
+    Branding page); Sijan chose W4 Premium serif — "Niuna." in
+    Fraunces with an emerald period, no "RexiO" prefix in the visual
+    lockup. Product name in copy/titles remains "RexiO Niuna".
+    Applied to website, dashboard, Niuna Console, and all READMEs;
+    README footer icon replaced with the transparent lockup (the old
+    avatar PNG had an opaque white background).

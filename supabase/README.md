@@ -104,3 +104,14 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 \
 CI runs both on every pull request: **Apply migrations to an empty
 PostgreSQL database** and **Integration tests against real
 PostgreSQL** (ephemeral `postgres:16-alpine` service containers).
+
+---
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../assets/niuna-lockup-dark.png">
+    <img src="../assets/niuna-lockup-light.png" alt="Niuna" width="220">
+  </picture><br>
+  <strong>RexiO Niuna</strong> — built by
+  <a href="https://github.com/SpritexAI">SpritexAI</a>
+</p>

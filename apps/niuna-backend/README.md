@@ -669,3 +669,14 @@ installations. Billing amounts are USD cents at the flat $9 Pro
 price (`billing_events` stores no amount): MRR is paid+active
 installations × $9, and the Polar fee estimate is 5% + 50¢ per
 paid order over the last 30 days, with payout = gross − fees.
+
+---
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="../../assets/niuna-lockup-dark.png">
+    <img src="../../assets/niuna-lockup-light.png" alt="Niuna" width="220">
+  </picture><br>
+  <strong>RexiO Niuna</strong> — built by
+  <a href="https://github.com/SpritexAI">SpritexAI</a>
+</p>

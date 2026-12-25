@@ -14,6 +14,7 @@ import {
 } from "@/components/dashboard-provider";
 import { ToastProvider, UsageMeter } from "@/components/dashboard-ui";
 import { Avatar } from "@/components/avatar";
+import { Wordmark } from "@/components/wordmark";
 import {
   BoltIcon,
   BookIcon,
@@ -160,7 +161,7 @@ function DashboardShell({ children }: { children: ReactNode }) {
             <Image src="/niuna-avatar.png" alt="" width={30} height={30} />
             {!collapsed ? (
               <span className="brand-text">
-                <b>RexiO Niuna</b>
+                <b><Wordmark /></b>
                 <span>Dashboard</span>
               </span>
             ) : null}
@@ -323,7 +324,7 @@ function DashboardShell({ children }: { children: ReactNode }) {
         <div className="mobile-head">
           <Link className="logo" href="/" aria-label="RexiO Niuna home">
             <Image src="/niuna-avatar.png" alt="" width={28} height={28} />
-            RexiO Niuna
+            <Wordmark />
           </Link>
           <span className="mobile-head-right">
             <span className={`dash-chip ${plan === "paid" ? "dash-chip-pro" : "dash-chip-free"}`}>

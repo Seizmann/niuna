@@ -344,13 +344,24 @@ h3 {
   min-width: 0;
 }
 
+.wordmark {
+  font-family: "Fraunces Variable", Georgia, serif;
+  font-weight: 600;
+  font-size: 1.28em;
+  line-height: 1;
+}
+
+.wordmark-dot {
+  color: var(--emerald-bright, #2ee6a8);
+}
+
 .brand-text b {
   color: #fff;
   font-size: 16.5px;
   letter-spacing: -0.01em;
 }
 
-.brand-text span {
+.brand-text > span {
   color: var(--emerald-bright);
   font-family: "Geist Mono Variable", "Geist Mono", monospace;
   font-size: 10.5px;
