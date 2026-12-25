@@ -1,9 +1,11 @@
 {
   "dependencies": {
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
-  "description": "RexiO Niuna admin panel (React + Vite + TypeScript SPA, roadmap step 9)",
+  "description": "Niuna Console — owner-only admin panel for RexiO Niuna (React + Vite + TypeScript SPA, roadmap step 9)",
   "devDependencies": {
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",

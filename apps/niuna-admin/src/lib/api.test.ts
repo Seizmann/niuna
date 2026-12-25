@@ -1,0 +1,168 @@
+import { describe, expect, it, vi } from "vitest";
+
+import {
+  ApiError,
+  fetchAdminOverview,
+  fetchInstallations,
+  fetchUsers,
+  formatMoney,
+  humanizeAction,
+  list,
+  money,
+  num,
+  polarFeeCents,
+  reviewLimit,
+  setInstallationBlocked,
+  signInUrl,
+  str,
+} from "./api";
+import { routeFromHash } from "./route";
+
+function stubFetch(response: Response) {
+  const fetchMock = vi.fn(async () => response);
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
+}
+
+describe("signInUrl", () => {
+  it("uses the backend GitHub start route and returns to the console", () => {
+    expect(signInUrl()).toBe(
+      "https://niuna-api.rexio.pro/api/v1/auth/github/start?return_to=%2Fconsole",
+    );
+  });
+});
+
+describe("request", () => {
+  it("fetches the admin overview with credentials included", async () => {
+    const fetchMock = stubFetch(
+      Response.json({ installations: { total: 3 } }),
+    );
+    await fetchAdminOverview();
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("/api/v1/admin/overview");
+    expect(init.credentials).toBe("include");
+  });
+
+  it("sends list filters with the backend's q/plan/status params", async () => {
+    const fetchMock = stubFetch(Response.json({ items: [], total: 0 }));
+    await fetchInstallations({ q: "acme", plan: "paid", page: 2 });
+    await fetchUsers({ q: "octo", status: "blocked" });
+    const [installationsUrl] = fetchMock.mock.calls[0] as unknown as [string];
+    const [usersUrl] = fetchMock.mock.calls[1] as unknown as [string];
+    expect(installationsUrl).toContain("q=acme");
+    expect(installationsUrl).toContain("plan=paid");
+    expect(installationsUrl).toContain("page=2");
+    expect(usersUrl).toContain("q=octo");
+    expect(usersUrl).toContain("status=blocked");
+  });
+
+  it("sends the CSRF header and an empty JSON body on block", async () => {
+    const fetchMock = stubFetch(
+      Response.json({ installation: { id: "inst-1", status: "blocked" } }),
+    );
+    await setInstallationBlocked("inst-1", true);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("/api/v1/admin/installations/inst-1/block");
+    expect(new Headers(init.headers).get("X-Niuna-Request")).toBe("1");
+    expect(init.body).toBe("{}");
+  });
+
+  it("parses the object error shape and flags totp_required", async () => {
+    stubFetch(
+      Response.json(
+        {
+          error: {
+            code: "totp_required",
+            message: "verify your authenticator code to continue",
+          },
+        },
+        { status: 403 },
+      ),
+    );
+    const err = await fetchAdminOverview().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApiError);
+    expect((err as ApiError).isTotpRequired).toBe(true);
+    expect((err as ApiError).isTotpNotEnrolled).toBe(false);
+  });
+
+  it("flags totp_not_enrolled (409) separately from totp_required", async () => {
+    stubFetch(
+      Response.json(
+        { error: { code: "totp_not_enrolled", message: "start enrollment" } },
+        { status: 409 },
+      ),
+    );
+    const err = await fetchAdminOverview().catch((e: unknown) => e);
+    expect((err as ApiError).isTotpNotEnrolled).toBe(true);
+    expect((err as ApiError).isTotpRequired).toBe(false);
+  });
+
+  it("carries locked_until from a totp_locked error", async () => {
+    stubFetch(
+      Response.json(
+        {
+          error: {
+            code: "totp_locked",
+            message: "too many incorrect codes; try again later",
+            locked_until: "2026-12-25T12:15:00Z",
+          },
+        },
+        { status: 429 },
+      ),
+    );
+    const err = await fetchAdminOverview().catch((e: unknown) => e);
+    expect((err as ApiError).code).toBe("totp_locked");
+    expect((err as ApiError).lockedUntil).toBe("2026-12-25T12:15:00Z");
+  });
+});
+
+describe("field readers", () => {
+  it("reads exact backend fields, including *_cents money", () => {
+    const root = {
+      installations: { total: 12 },
+      mrr_cents: 243900,
+      items: [{ account_login: "acme" }],
+    };
+    expect(num(root.installations, "total")).toBe(12);
+    expect(money(root, "mrr")).toBe(2439);
+    expect(list(root, "items")[0]).toEqual({ account_login: "acme" });
+    expect(str({ login: "octo" }, "login")).toBe("octo");
+    expect(num({}, "missing")).toBeUndefined();
+  });
+
+  it("formats money and missing values", () => {
+    expect(formatMoney(2439)).toBe("$2,439");
+    expect(formatMoney(8.5)).toBe("$8.50");
+    expect(formatMoney(undefined)).toBe("—");
+  });
+});
+
+describe("domain helpers", () => {
+  it("matches the backend Polar fee estimate (5% + 50c, truncated)", () => {
+    expect(polarFeeCents(900)).toBe(95);
+    expect(polarFeeCents(999)).toBe(99);
+    expect(polarFeeCents(0)).toBe(50);
+  });
+
+  it("knows the plan review limits", () => {
+    expect(reviewLimit("free")).toBe(50);
+    expect(reviewLimit("paid")).toBe(500);
+    expect(reviewLimit(undefined)).toBe(50);
+  });
+
+  it("humanizes audit actions and Polar event types", () => {
+    expect(humanizeAction("installation_blocked")).toBe("Installation blocked");
+    expect(humanizeAction("llm_models_reordered")).toBe("LLM models reordered");
+    expect(humanizeAction("order.paid")).toBe("Order paid");
+    expect(humanizeAction(undefined)).toBe("Event");
+  });
+});
+
+describe("routeFromHash", () => {
+  it("maps hashes to routes with an overview fallback", () => {
+    expect(routeFromHash("#/installations")).toBe("installations");
+    expect(routeFromHash("#/models")).toBe("models");
+    expect(routeFromHash("")).toBe("overview");
+    expect(routeFromHash("#/nope")).toBe("overview");
+  });
+});
