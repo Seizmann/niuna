@@ -78,8 +78,22 @@ func shouldAutoFix(rctx Context, counts FindingCounts, suppress bool) bool {
 // design — failures are logged, and later webhook events (checks,
 // approvals, new commits) re-evaluate merge conditions.
 func (e *Engine) afterReviewAutonomy(ctx context.Context, rctx Context, payload jobPayload, pr githubapp.PullRequest, counts FindingCounts) {
-	if !autonomyBaseEligible(rctx) || pr.State != "open" || pr.Draft ||
-		pr.AuthorBot {
+	if pr.State != "open" || pr.Draft || pr.AuthorBot {
+		return
+	}
+	// Action-time recheck: the review may have taken long enough for
+	// the owner to disable a toggle, block the installation, or
+	// downgrade the plan. Reload settings immediately before any
+	// autonomy side effect; fail closed when they cannot be read.
+	fresh, err := e.Store.LoadContext(ctx, payload.GitHubInstallationID,
+		payload.GitHubRepositoryID, pr.Number)
+	if err != nil {
+		e.logger().Warn("autonomy skipped: reload context failed",
+			"repo", rctx.RepoFullName, "pr", pr.Number, "error", err)
+		return
+	}
+	rctx = fresh
+	if !autonomyBaseEligible(rctx) {
 		return
 	}
 	// Fresh counts for this head, for the merge gate.
@@ -112,7 +126,7 @@ func (e *Engine) afterReviewAutonomy(ctx context.Context, rctx Context, payload 
 		deliveryID = fmt.Sprintf("auto-fix:%s:%d:%s",
 			rctx.RepositoryID, pr.Number, pr.HeadSHA)
 	}
-	err := e.Store.EnqueueAutonomyJob(ctx, rctx, jobs.TypeAutonomyFix,
+	err = e.Store.EnqueueAutonomyJob(ctx, rctx, jobs.TypeAutonomyFix,
 		map[string]any{
 			"event":                  "autonomy_fix",
 			"trigger":                "auto",
@@ -215,7 +229,7 @@ func evaluateChecks(status githubapp.CombinedStatus, statusErr error, runs []git
 		// Exclude only Niuna's own check run, identified by the
 		// GitHub App slug — never by name, which another app or
 		// workflow could reuse to mask a failing CI check.
-		if run.AppSlug == "rexio-niuna" {
+		if run.AppSlug == githubapp.AppSlug {
 			continue
 		}
 		if run.Status != "completed" {

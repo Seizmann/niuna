@@ -123,7 +123,7 @@ func NewWebhookHandler(secret, slug string, store eventStore, logger *slog.Logge
 		logger = slog.Default()
 	}
 	if slug == "" {
-		slug = "rexio-niuna"
+		slug = AppSlug
 	}
 	return &WebhookHandler{secret: secret, slug: slug, store: store, logger: logger}
 }

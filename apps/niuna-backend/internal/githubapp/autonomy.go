@@ -29,6 +29,11 @@ import (
 //     and installations re-approve; the engine comments once and
 //     stops instead of retrying.
 
+// AppSlug is the registered GitHub App slug. It is the trusted
+// identity for Niuna's own check runs and bot author; never identify
+// Niuna by display name alone.
+const AppSlug = "rexio-niuna"
+
 // PRReview is one submitted pull-request review.
 type PRReview struct {
 	ID          int64
