@@ -568,10 +568,10 @@ export function CopyButton({ text, label = "Copy" }: { text: string; label?: str
 
 export function downloadCsv(filename: string, rows: string[][]) {
   // Neutralize spreadsheet formula injection: cells starting with =, +, -,
-  // @ (or tab/CR before them) get a leading apostrophe so spreadsheet apps
+  // @, |, % (or any whitespace before them) get a leading apostrophe so spreadsheet apps
   // treat them as text, then standard CSV quoting applies.
   const escape = (cell: string) => {
-    const safe = /^[\t\r]*[=+\-@]/.test(cell) ? `'${cell}` : cell;
+    const safe = /^\s*[=+\-@|%]/.test(cell) ? `'${cell}` : cell;
     return `"${safe.replace(/"/g, '""')}"`;
   };
   const csv = rows.map((row) => row.map(escape).join(",")).join("\n");
