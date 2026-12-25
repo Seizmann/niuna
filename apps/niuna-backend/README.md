@@ -683,3 +683,7 @@ paid order over the last 30 days, with payout = gross − fees.
   <strong>RexiO Niuna</strong> — built by
   <a href="https://github.com/SpritexAI">SpritexAI</a>
 </p>
+
+<p align="center">
+  🚀 Launching on <a href="https://www.producthunt.com/products/rexio-niuna">Product Hunt</a> — December 26, 2026
+</p>
