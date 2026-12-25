@@ -1272,3 +1272,73 @@ func TestIntegrationRepositorySelectionReconciliationRetry(t *testing.T) {
 		t.Fatalf("PR reselected persistent jobs=%d, want 0", jobCount())
 	}
 }
+
+// Regression: user signs in first, then installs. The installation
+// webhook must link the personal installation to the existing user
+// so the dashboard stops showing "Install Niuna on GitHub" without
+// a re-login.
+func TestIntegrationInstallationWebhookLinksExistingUser(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping integration test")
+	}
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, url, 4)
+	if err != nil {
+		t.Fatalf("connect test database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+
+	unique := time.Now().UnixNano()
+	installationID := unique % 1_000_000_000
+	accountID := installationID + 500_000_000
+	login := fmt.Sprintf("fresh-%d", installationID)
+	var userID string
+	if err := pool.QueryRow(ctx, `
+		insert into public.users (github_user_id, github_login)
+		values ($1, $2) returning id`, accountID, login).Scan(&userID); err != nil {
+		t.Fatalf("seed user: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `
+			delete from public.installations
+			where github_installation_id = $1`, installationID)
+		_, _ = pool.Exec(context.Background(), `
+			delete from public.users where id = $1`, userID)
+	})
+
+	handler := NewWebhookHandler(testSecret, "rexio-niuna", NewDBStore(pool.Pool),
+		slog.New(slog.NewTextHandler(io.Discard, nil)))
+	body := fmt.Sprintf(`{
+		"action":"created",
+		"installation":{"id":%d,"account":{"id":%d,"login":%q,"type":"User"}},
+		"repositories":[],
+		"sender":{"id":%d,"login":%q,"type":"User"}}`,
+		installationID, accountID, login, accountID, login)
+	req := httptest.NewRequest(http.MethodPost, "/webhooks/github",
+		strings.NewReader(body))
+	req.Header.Set("X-GitHub-Event", "installation")
+	req.Header.Set("X-GitHub-Delivery", fmt.Sprintf("link-%d", unique))
+	req.Header.Set("X-Hub-Signature-256",
+		SignatureForTest(testSecret, []byte(body)))
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("installation created: status %d body %s", rec.Code, rec.Body)
+	}
+
+	var role string
+	var ownerID *string
+	if err := pool.QueryRow(ctx, `
+		select ui.role, i.owner_user_id
+		from public.user_installations ui
+		join public.installations i on i.id = ui.installation_id
+		where ui.user_id = $1
+		  and i.github_installation_id = $2`,
+		userID, installationID).Scan(&role, &ownerID); err != nil {
+		t.Fatalf("load mapping: %v", err)
+	}
+	if role != "owner" || ownerID == nil || *ownerID != userID {
+		t.Fatalf("mapping role=%q owner=%v, want owner/%s", role, ownerID, userID)
+	}
+}

@@ -796,6 +796,39 @@ func upsertInstallation(ctx context.Context, tx pgx.Tx, ref InstallationRef, sta
 	row.previousStatus = previousStatus
 	row.previousUpdatedAt = previousUpdatedAt
 	row.existed = existed
+	// Link a personal installation to its owner when that user has
+	// already signed in. Without this, the fresh-account flow
+	// (sign in, then install) leaves the dashboard showing
+	// "Install Niuna on GitHub" until the next login, because the
+	// user_installations mapping was only written at login. The
+	// dashboard list also reconciles, so either ordering heals.
+	// Organization installations are not linked here: membership
+	// is proven at login with the user's own token.
+	if accountType == "user" && status != "uninstalled" {
+		if _, err := tx.Exec(ctx, `
+			insert into public.user_installations
+			  (user_id, installation_id, github_installation_id,
+			   account_login, account_type, role)
+			select u.id, $1, $2, $3, 'user', 'owner'
+			from public.users u
+			where u.github_user_id = $4
+			on conflict (user_id, installation_id) do update set
+			  github_installation_id = excluded.github_installation_id,
+			  account_login = excluded.account_login,
+			  account_type = excluded.account_type,
+			  role = 'owner'`,
+			row.id, ref.ID, ref.Account.Login, ref.Account.ID); err != nil {
+			return installationRow{}, fmt.Errorf("link installation owner mapping: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
+			update public.installations
+			set owner_user_id = (
+			  select id from public.users where github_user_id = $2)
+			where id = $1 and owner_user_id is null`,
+			row.id, ref.Account.ID); err != nil {
+			return installationRow{}, fmt.Errorf("link installation owner: %w", err)
+		}
+	}
 	// Lock the row for repository activation decisions in this tx.
 	if _, err := tx.Exec(ctx,
 		`select id from public.installations where id = $1 for update`, row.id); err != nil {

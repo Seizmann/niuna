@@ -148,6 +148,26 @@ export function DashboardProvider({ children }: { children: ReactNode }) {
     setRequest((prev) => ({ id: prev.id, nonce: prev.nonce + 1 }));
   }, []);
 
+  // Installing the GitHub App happens in another tab; when the
+  // user comes back to a dashboard that still shows no
+  // installation, refetch instead of leaving the stale
+  // "Install Niuna on GitHub" panel up until a manual reload.
+  const hasInstallation = Boolean(result?.overview?.installation);
+  useEffect(() => {
+    if (hasInstallation) return;
+    const onFocus = () => {
+      if (document.visibilityState === "visible") {
+        setRequest((prev) => ({ id: prev.id, nonce: prev.nonce + 1 }));
+      }
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onFocus);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onFocus);
+    };
+  }, [hasInstallation]);
+
   const overview = result?.overview ?? null;
   const value: DashboardContextValue = {
     user: result?.user ?? null,
