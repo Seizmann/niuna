@@ -16,16 +16,28 @@ import (
 // sent (scopes belong to OAuth Apps).
 const authorizeURL = "https://github.com/login/oauth/authorize"
 
-// validReturnTo is the post-login redirect allowlist: paths on the
-// website only, never absolute or protocol-relative URLs, so the
-// callback cannot be turned into an open redirect.
+// validReturnTo is the post-login redirect allowlist: exact paths
+// only, never absolute or protocol-relative URLs, so the callback
+// cannot be turned into an open redirect. Dashboard paths land on
+// the website origin; the exact "/console" sentinel lands on the
+// Niuna Console origin (see postLoginRedirect).
 func validReturnTo(path string) bool {
 	switch path {
 	case "/", "/dashboard", "/dashboard/repositories",
-		"/dashboard/billing", "/dashboard/settings":
+		"/dashboard/billing", "/dashboard/settings", "/console":
 		return true
 	}
 	return false
+}
+
+// postLoginRedirect maps a validated return_to to its absolute
+// target. Only the exact "/console" value crosses to the console
+// origin; every other allowlisted path stays on the website.
+func (h *handler) postLoginRedirect(returnTo string) string {
+	if returnTo == "/console" {
+		return h.consoleOrigin + "/"
+	}
+	return h.webBaseURL + returnTo
 }
 
 func (h *handler) redirectURI() string {
@@ -47,7 +59,7 @@ func (h *handler) authStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if !validReturnTo(returnTo) {
 		writeError(w, http.StatusBadRequest, "invalid_return_to",
-			"return_to must be a dashboard path")
+			"return_to must be a dashboard path or /console")
 		return
 	}
 	state, err := randomToken()
@@ -84,9 +96,11 @@ func (h *handler) authCallback(w http.ResponseWriter, r *http.Request) {
 	h.clearAuthCookie(w, returnCookieName)
 
 	fail := func(code string) {
-		http.Redirect(w, r,
-			h.webBaseURL+"/dashboard?auth_error="+url.QueryEscape(code),
-			http.StatusFound)
+		target := h.webBaseURL + "/dashboard?auth_error=" + url.QueryEscape(code)
+		if returnTo == "/console" {
+			target = h.consoleOrigin + "/?auth_error=" + url.QueryEscape(code)
+		}
+		http.Redirect(w, r, target, http.StatusFound)
 	}
 
 	query := r.URL.Query()
@@ -160,7 +174,7 @@ func (h *handler) authCallback(w http.ResponseWriter, r *http.Request) {
 	h.logger.Info("dashboard sign-in completed",
 		"user_id", user.ID, "login", user.Login,
 		"installations", len(installs))
-	http.Redirect(w, r, h.webBaseURL+returnTo, http.StatusFound)
+	http.Redirect(w, r, h.postLoginRedirect(returnTo), http.StatusFound)
 }
 
 // logout deletes the session row and clears the cookie. It runs
@@ -187,10 +201,25 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 		h.writeInternal(w, "list installations for /me", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	body := map[string]any{
 		"user":          user,
 		"installations": nonNilInstallations(installations),
-	})
+	}
+	// Admin SPA gate state, best-effort: omitted (not an error) if
+	// the admin store is unconfigured or migration 20261225000009
+	// has not landed yet, so /me never breaks for regular users.
+	if user.IsAdmin && h.adminStore != nil {
+		if cookie, err := r.Cookie(SessionCookieName); err == nil {
+			if session, err := h.adminStore.AdminSessionByHash(
+				r.Context(), hashToken(cookie.Value)); err == nil {
+				body["totp_enabled"] = session.TOTPEnabled
+				body["totp_enrolled"] = session.TOTPEnabled
+				body["elevated"] = session.Elevated(h.now())
+				body["elevated_until"] = session.ElevatedUntil
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // --- cookies and tokens ---

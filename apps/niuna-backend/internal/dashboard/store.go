@@ -37,10 +37,10 @@ func (s *DBStore) UpsertUser(ctx context.Context, gh GitHubUser) (User, error) {
 		  email = excluded.email,
 		  last_login_at = now()
 		returning id, github_user_id, github_login, display_name,
-		          avatar_url, email, status`,
+		          avatar_url, email, status, is_admin`,
 		gh.ID, gh.Login, gh.Name, gh.AvatarURL, gh.Email).Scan(
 		&user.ID, &user.GitHubUserID, &user.Login, &user.DisplayName,
-		&user.AvatarURL, &user.Email, &user.Status)
+		&user.AvatarURL, &user.Email, &user.Status, &user.IsAdmin)
 	if err != nil {
 		return User{}, fmt.Errorf("upsert dashboard user: %w", err)
 	}
@@ -124,13 +124,13 @@ func (s *DBStore) UserBySessionHash(ctx context.Context, tokenHash string) (User
 	var user User
 	err := s.pool.QueryRow(ctx, `
 		select u.id, u.github_user_id, u.github_login, u.display_name,
-		       u.avatar_url, u.email, u.status
+		       u.avatar_url, u.email, u.status, u.is_admin
 		from public.sessions s
 		join public.users u on u.id = s.user_id
 		where s.token_hash = $1 and s.expires_at > now()`,
 		tokenHash).Scan(
 		&user.ID, &user.GitHubUserID, &user.Login, &user.DisplayName,
-		&user.AvatarURL, &user.Email, &user.Status)
+		&user.AvatarURL, &user.Email, &user.Status, &user.IsAdmin)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return User{}, ErrNotFound
 	}

@@ -150,10 +150,34 @@ func run() error {
 		logger.Warn("github dashboard sign-in not configured; " +
 			"set GITHUB_OAUTH_CLIENT_ID and GITHUB_OAUTH_CLIENT_SECRET to enable it")
 	}
-	allowedOrigins := []string{cfg.WebBaseURL, "https://niuna.rexio.pro"}
+	// Website + console origins (step 9). Both are configurable
+	// (WEB_BASE_URL / CONSOLE_ORIGIN) with production defaults; the
+	// production origins stay allowlisted either way.
+	allowedOrigins := []string{
+		cfg.WebBaseURL, "https://niuna.rexio.pro",
+		cfg.ConsoleOrigin, "https://niuna-admin.rexio.pro",
+	}
 	if !cfg.IsProduction() {
 		allowedOrigins = append(allowedOrigins,
-			"http://localhost:3000", "http://127.0.0.1:3000")
+			"http://localhost:3000", "http://127.0.0.1:3000",
+			"http://localhost:5173", "http://127.0.0.1:5173")
+	}
+	// Admin store + secret box (step 9). The box exists whenever
+	// AUTH_ENCRYPTION_KEY is set, independent of the worker: the
+	// admin API encrypts LLM keys and TOTP secrets with it.
+	var adminStore dashboard.AdminStore
+	if pool != nil {
+		adminStore = dashboard.NewAdminDBStore(pool.Pool)
+	}
+	var secretBox *secretbox.Box
+	if len(cfg.AuthEncryptionKey) > 0 {
+		secretBox, err = secretbox.NewBox(cfg.AuthEncryptionKey)
+		if err != nil {
+			return fmt.Errorf("secret box: %w", err)
+		}
+	} else {
+		logger.Warn("AUTH_ENCRYPTION_KEY not set; admin model key " +
+			"writes and TOTP enrollment will report not_configured")
 	}
 	// Polar billing (step 7b). Unconfigured is graceful: checkout
 	// answers 503 and meta reports billing_configured=false until
@@ -182,11 +206,14 @@ func run() error {
 		ClientID:       cfg.GitHubOAuthClientID,
 		WebBaseURL:     cfg.WebBaseURL,
 		APIBaseURL:     cfg.APIBaseURL,
+		ConsoleOrigin:  cfg.ConsoleOrigin,
 		CookieDomain:   cfg.CookieDomain,
 		SecureCookies: cfg.IsProduction() ||
 			strings.HasPrefix(cfg.APIBaseURL, "https://"),
 		AllowedOrigins: allowedOrigins,
 		Billing:        polarBilling{client: polarClient, webBaseURL: cfg.WebBaseURL},
+		AdminStore:     adminStore,
+		SecretBox:      secretBox,
 		Logger:         logger,
 	})
 

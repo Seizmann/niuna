@@ -179,6 +179,10 @@ func (s *DBStore) ApplyEvent(ctx context.Context, ev SubscriptionEvent) (ApplyRe
 			}
 		}
 
+		// err may still hold ErrNoRows from the subscription lookup
+		// above (unknown subscription); only the plan update below
+		// may fail this block.
+		err = nil
 		switch effect {
 		case effectPaid:
 			// Anchor the usage cycle on the billing period start.

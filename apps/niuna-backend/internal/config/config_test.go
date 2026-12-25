@@ -163,6 +163,7 @@ func TestLoadDashboardAuthDefaultsUnconfigured(t *testing.T) {
 	}
 	if cfg.AuthConfigured() || cfg.CookieDomain != "" ||
 		cfg.WebBaseURL != "https://niuna.rexio.pro" ||
+		cfg.ConsoleOrigin != "https://niuna-admin.rexio.pro" ||
 		cfg.APIBaseURL != "https://niuna-api.rexio.pro" {
 		t.Fatalf("unexpected dashboard defaults: %+v", cfg)
 	}
@@ -174,6 +175,7 @@ func TestLoadDashboardAuthConfigured(t *testing.T) {
 		"GITHUB_OAUTH_CLIENT_SECRET": "secret-value",
 		"COOKIE_DOMAIN":              ".rexio.pro",
 		"WEB_BASE_URL":               "https://niuna.rexio.pro/",
+		"CONSOLE_ORIGIN":             "http://localhost:5173/",
 		"API_BASE_URL":               "http://localhost:8080",
 	}))
 	if err != nil {
@@ -181,6 +183,7 @@ func TestLoadDashboardAuthConfigured(t *testing.T) {
 	}
 	if !cfg.AuthConfigured() || cfg.CookieDomain != ".rexio.pro" ||
 		cfg.WebBaseURL != "https://niuna.rexio.pro" ||
+		cfg.ConsoleOrigin != "http://localhost:5173" ||
 		cfg.APIBaseURL != "http://localhost:8080" {
 		t.Fatalf("unexpected dashboard config: %+v", cfg)
 	}
@@ -193,6 +196,7 @@ func TestLoadDashboardAuthRejectsPartialOrInvalid(t *testing.T) {
 		"bad cookie domain":  {"COOKIE_DOMAIN": "https://rexio.pro"},
 		"cookie domain path": {"COOKIE_DOMAIN": ".rexio.pro/path"},
 		"web url with path":  {"WEB_BASE_URL": "https://niuna.rexio.pro/dashboard"},
+		"console with path":  {"CONSOLE_ORIGIN": "https://niuna-admin.rexio.pro/settings"},
 		"api url no scheme":  {"API_BASE_URL": "niuna-api.rexio.pro"},
 		"api url with query": {"API_BASE_URL": "https://niuna-api.rexio.pro?x=1"},
 	}
