@@ -9,7 +9,8 @@ import { useState } from "react";
  * Prefers the avatar_url returned by the API; otherwise derives
  * GitHub's public avatar redirect for the login, which works for
  * both user and organization accounts. Falls back to the initial
- * letter when there is no login or the image fails to load.
+ * letter when there is no login or the image fails to load. The
+ * failure is tracked per source, so switching accounts retries.
  */
 export function Avatar({
   login,
@@ -20,7 +21,7 @@ export function Avatar({
   avatarUrl?: string | null;
   size?: number;
 }) {
-  const [failed, setFailed] = useState(false);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const cleanLogin = login?.trim();
   const src =
     avatarUrl?.trim() ||
@@ -28,21 +29,22 @@ export function Avatar({
       ? `https://github.com/${encodeURIComponent(cleanLogin)}.png?size=${size * 2}`
       : null);
 
-  if (!src || failed) {
+  const style = { width: size, height: size };
+  if (!src || failedSrc === src) {
     return (
-      <span className="avatar" aria-hidden="true">
+      <span className="avatar" style={style} aria-hidden="true">
         {(cleanLogin?.charAt(0) || "N").toUpperCase()}
       </span>
     );
   }
   return (
-    <span className="avatar avatar-img" aria-hidden="true">
+    <span className="avatar avatar-img" style={style} aria-hidden="true">
       <Image
         src={src}
         alt=""
         width={size}
         height={size}
-        onError={() => setFailed(true)}
+        onError={() => setFailedSrc(src)}
       />
     </span>
   );
