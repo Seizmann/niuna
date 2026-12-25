@@ -225,6 +225,41 @@ func TestIntegrationDashboardStore(t *testing.T) {
 		t.Fatalf("activate after freeing slot: %v", err)
 	}
 
+	// Autonomy toggles: default off, auto-fix free, auto-approve /
+	// auto-merge Pro-gated, disabling always allowed, audit written.
+	for _, repo := range repos {
+		if repo.AutoFix || repo.AutoApprove || repo.AutoMerge {
+			t.Fatalf("autonomy toggles must default off: %+v", repo)
+		}
+	}
+	on := true
+	patched, err = store.PatchRepository(ctx, userID, repoIDs[0],
+		RepositoryPatch{AutoFix: &on})
+	if err != nil || !patched.AutoFix {
+		t.Fatalf("enable auto_fix on free: %+v err=%v", patched, err)
+	}
+	if _, err := store.PatchRepository(ctx, userID, repoIDs[0],
+		RepositoryPatch{AutoApprove: &on}); !errors.Is(err, ErrProFeatureRequired) {
+		t.Fatalf("enable auto_approve on free: expected ErrProFeatureRequired, got %v", err)
+	}
+	if _, err := store.PatchRepository(ctx, userID, repoIDs[0],
+		RepositoryPatch{AutoMerge: &on}); !errors.Is(err, ErrProFeatureRequired) {
+		t.Fatalf("enable auto_merge on free: expected ErrProFeatureRequired, got %v", err)
+	}
+	off := false
+	patched, err = store.PatchRepository(ctx, userID, repoIDs[0],
+		RepositoryPatch{AutoFix: &off, AutoApprove: &off, AutoMerge: &off})
+	if err != nil || patched.AutoFix || patched.AutoApprove || patched.AutoMerge {
+		t.Fatalf("disable autonomy toggles: %+v err=%v", patched, err)
+	}
+	var auditCount int
+	if err := pool.QueryRow(ctx, `
+		select count(*) from public.audit_log
+		where action = 'autonomy_settings_changed' and target_id = $1`,
+		repoIDs[0]).Scan(&auditCount); err != nil || auditCount != 2 {
+		t.Fatalf("autonomy audit rows = %d err=%v, want 2", auditCount, err)
+	}
+
 	// IDOR: another user cannot patch (or see) this repository.
 	var otherUserID string
 	otherGitHubID := githubIDs.user + 500_000_000

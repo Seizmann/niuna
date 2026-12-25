@@ -243,9 +243,13 @@ func (e *Engine) runFix(ctx context.Context, payload jobPayload, rctx Context, p
 			log.Info("auto-fix skipped", "reason", kind)
 			return nil
 		}
+		// Command marker only, deliberately no delivery marker:
+		// a status comment must never be mistaken for completed
+		// fix output by partial-failure recovery.
 		_, err := e.upsertCommandComment(ctx, installationID, repo,
 			pr.Number, "status:fix", payload.DeliveryID,
-			fixStatusMarker(kind)+"\n## 🐾 RexiO Niuna\n\n"+body+"\n")
+			commandMarker("status:fix")+"\n"+fixStatusMarker(kind)+
+				"\n## 🐾 RexiO Niuna\n\n"+body+"\n")
 		if err != nil && (githubapp.IsNotFound(err) ||
 			githubapp.IsForbidden(err)) {
 			return nil
@@ -477,7 +481,8 @@ func shortSHA(sha string) string {
 
 // fixCapReached explains the attempt cap once per PR (both triggers).
 func (e *Engine) fixCapReached(ctx context.Context, payload jobPayload, rctx Context, pr githubapp.PullRequest, command bool) error {
-	body := fixStatusMarker("cap") + "\n## 🐾 RexiO Niuna\n\n" +
+	body := commandMarker("status:fix") + "\n" +
+		fixStatusMarker("cap") + "\n## 🐾 RexiO Niuna\n\n" +
 		fmt.Sprintf("Auto-fix has reached its limit of %d attempts on "+
 			"this pull request, so no further fix commits will be "+
 			"made. The remaining findings need a human fix.\n",

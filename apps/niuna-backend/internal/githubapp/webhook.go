@@ -404,9 +404,11 @@ func (h *WebhookHandler) handleMergeWatcher(ctx context.Context, event, delivery
 			return "ignored", map[string]any{"reason": "action_not_routed"}, nil
 		}
 		headSHA = p.CheckSuite.HeadSHA
-		if len(p.CheckSuite.PullRequests) > 0 {
+		if len(p.CheckSuite.PullRequests) == 1 {
 			prNumber = p.CheckSuite.PullRequests[0].Number
 		}
+		// Zero or several associated PRs: pr_number stays 0 and the
+		// worker resolves every open PR at this head SHA.
 		// A check suite with no associated PR (fork head, or the PR
 		// association is empty) still enqueues with pr_number 0; the
 		// worker resolves open PRs by head SHA.

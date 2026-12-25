@@ -148,6 +148,49 @@ func TestIntegrationReviewStoreAndModels(t *testing.T) {
 		t.Fatalf("usage count=%d model=%q, want 1 / model--primary", usageCount, modelName)
 	}
 
+	// Autonomy state: finding counts recorded by MarkCompleted,
+	// toggles loaded, fix attempts capped, autonomy job + audit.
+	reloaded, err := store.LoadContext(ctx,
+		rctx.GitHubInstallationID, repoGitHubID, 7)
+	if err != nil {
+		t.Fatalf("reload context: %v", err)
+	}
+	if reloaded.CriticalCount != 1 || reloaded.WarningCount != 2 ||
+		reloaded.AutoFix || reloaded.AutoApprove || reloaded.AutoMerge {
+		t.Fatalf("autonomy context wrong: %+v", reloaded)
+	}
+	for want := 1; want <= MaxFixAttempts; want++ {
+		attempt, allowed, err := store.ReserveFixAttempt(ctx, rctx, 7, headSHA)
+		if err != nil || !allowed || attempt != want {
+			t.Fatalf("reserve fix attempt %d: attempt=%d allowed=%v err=%v",
+				want, attempt, allowed, err)
+		}
+	}
+	if _, allowed, err := store.ReserveFixAttempt(ctx, rctx, 7, headSHA); err != nil || allowed {
+		t.Fatalf("fix attempt cap: allowed=%v err=%v", allowed, err)
+	}
+	if err := store.RecordFixCommit(ctx, rctx, 7, headSHA); err != nil {
+		t.Fatalf("record fix commit: %v", err)
+	}
+	dedupe := fmt.Sprintf("autonomy-fix-test-%d", unique)
+	for i := 0; i < 2; i++ {
+		if err := store.EnqueueAutonomyJob(ctx, rctx, "autonomy_fix",
+			map[string]any{"pr_number": 7}, dedupe); err != nil {
+			t.Fatalf("enqueue autonomy job: %v", err)
+		}
+	}
+	var jobCount int
+	if err := pool.QueryRow(ctx, `
+		select count(*) from public.jobs where dedupe_key = $1`,
+		dedupe).Scan(&jobCount); err != nil || jobCount != 1 {
+		t.Fatalf("autonomy jobs = %d err=%v, want 1 (deduped)", jobCount, err)
+	}
+	if err := store.RecordAudit(ctx, "autonomy_fix_committed",
+		"repository", rctx.RepositoryID,
+		map[string]any{"pr_number": 7}); err != nil {
+		t.Fatalf("record audit: %v", err)
+	}
+
 	// Command usage claim/finalize: pending is not counted, finalize
 	// counts exactly once, and a completed delivery stays completed.
 	commandDelivery := fmt.Sprintf("command-delivery-%d", unique)

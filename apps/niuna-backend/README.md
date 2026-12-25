@@ -12,8 +12,8 @@ installation tracking, the review engine, comment commands, plan
 limit enforcement, GitHub sign-in with the dashboard API, and
 the admin console API with TOTP (step 9). The
 worker consumes `auto_review` / `incremental_review` / `command` /
-`limit_comment` jobs when `WORKER_ENABLED=true`; unhandled types are
-never claimed.
+`limit_comment` / `autonomy_fix` / `autonomy_merge` jobs when
+`WORKER_ENABLED=true`; unhandled types are never claimed.
 
 ## Layout
 
@@ -45,7 +45,7 @@ internal/buildinfo/ version/commit injected at build time
 | `GET /api/v1/me` | Signed-in user and their installations. |
 | `GET /api/v1/dashboard/overview` | Plan, cycle usage/reset, repository counts, recent review metadata. Optional `installation_id`. |
 | `GET /api/v1/dashboard/repositories` | Installed repositories with settings for one installation. |
-| `PATCH /api/v1/dashboard/repositories/{id}` | Update `enabled`, `active`, `language` (`en`/`bn`), `ignore_paths`, `custom_instructions` (max 2000 chars). Activating beyond the free limit answers `409`. |
+| `PATCH /api/v1/dashboard/repositories/{id}` | Update `enabled`, `active`, `language` (`en`/`bn`), `ignore_paths`, `custom_instructions` (max 2000 chars), and the autonomy toggles `auto_fix` / `auto_approve` / `auto_merge` (all default `false`; enabling `auto_approve`/`auto_merge` on the free plan answers `403 pro_feature_required`, disabling always works). Activating beyond the free limit answers `409`. |
 | `GET /api/v1/dashboard/billing` | Plan, usage, subscription state, `polar_checkout_available` / `polar_portal_available`. |
 | `POST /api/v1/billing/checkout` | Create a Polar checkout session for the resolved installation; returns `checkout_url`. Session + CSRF; `503` until Polar env is set, `409` when already paid. |
 | `POST /api/v1/billing/portal` | Open the Polar customer portal for the installation; returns `portal_url`. Session + CSRF. |
@@ -134,8 +134,9 @@ so redeliveries never double-enqueue or double-count.
 | `installation` deleted | Mark uninstalled, deactivate repositories, cancel queued jobs. Rows are kept for the deletion grace period, not hard-deleted. |
 | `installation_repositories` added / removed | Upsert added repositories (free-limit aware); mark removed ones removed + inactive. When selection changes `all` -> `selected` (or was unknown), reconcile the complete selected set through `GET /installation/repositories`, because GitHub sends an empty `repositories_removed` for that transition. |
 | `pull_request` opened / reopened / ready_for_review | Enqueue `auto_review` job (IDs only). Draft and bot-authored PRs are ignored. |
-| `pull_request` synchronize | Enqueue `incremental_review` job (IDs only). |
-| `issue_comment` / `pull_request_review_comment` created | If the comment mentions `@rexio-niuna review|explain|summary` (or an unrecognized command word), enqueue a `command` job with the comment ID. The comment text is never stored; the handler re-fetches it and checks author/collaborator permission. |
+| `pull_request` synchronize | Enqueue `incremental_review` job (IDs only). Niuna's own auto-fix commit (sender `rexio-niuna[bot]`) re-reviews with `suppress_auto_fix`, so auto-fix never retriggers from its own commit; other bot senders stay ignored. |
+| `issue_comment` / `pull_request_review_comment` created | If the comment mentions `@rexio-niuna review|explain|summary|fix` (or an unrecognized command word), enqueue a `command` job with the comment ID. The comment text is never stored; the handler re-fetches it and checks author/collaborator permission. |
+| `check_suite` completed / `status` success / `pull_request_review` submitted | Enqueue an `autonomy_merge` job (IDs only) that re-evaluates auto-merge conditions. `status` events carry no PR number; the worker resolves open PRs by head SHA. |
 
 **Metadata only:** job payloads contain IDs, repository full name,
 PR number, head SHA, and sender login — never PR titles/bodies,
@@ -166,9 +167,17 @@ code above is ready for it. In order:
    comments), Pull requests **Read and write**, Checks **Read and
    write**, Metadata **Read-only**. Everything else: no access.
    (Adding permissions later forces installations to re-approve.)
+   **Autonomy update (2026-12-25):** auto-fix additionally needs
+   Contents **Read and write**, and auto-merge's legacy-status check
+   needs Commit statuses **Read-only**. Until the owner upgrades
+   these and installations re-approve, auto-fix comments once that
+   permission is missing and auto-merge fails closed on unreadable
+   legacy statuses; reviews and commands are unaffected.
 6. Subscribe to events: `pull_request`, `issue_comment`,
    `pull_request_review_comment`, `installation`,
-   `installation_repositories`.
+   `installation_repositories`. **Autonomy update:** also subscribe
+   to `check_suite`, `status`, and `pull_request_review` so
+   auto-merge re-evaluates when CI finishes or an approval lands.
 7. Where can this GitHub App be installed: **Any account** (public
    product). Create the app, then upload the avatar
    (`assets/niuna-avatar.png` in this repo).
@@ -204,8 +213,9 @@ code above is ready for it. In order:
    against the actual diff hunks; at most 10 inline findings with
    severity critical/warning/suggestion. Comment language follows the
    repo setting (English default, Bangla option).
-5. Post inline comments as one `COMMENT` review (never approve /
-   request changes), then create or edit-in-place the single summary
+5. Post inline comments as one `COMMENT` review (findings never
+   request changes; approval is the separate opt-in auto-approve),
+   then create or edit-in-place the single summary
    comment. The summary footer links https://niuna.rexio.pro and never
    exposes the configured model name/ID; public check-run output does
    not expose it either. A 422 on inline anchors drops inline comments
@@ -225,7 +235,7 @@ are reported by presence, never quoted.
 
 ## Comment commands (step 6)
 
-`@rexio-niuna review|explain|summary` in a PR comment (timeline or
+`@rexio-niuna review|explain|summary|fix` in a PR comment (timeline or
 review comment) enqueues a `command` job. Only the **PR author** or a
 **repository collaborator** (effective permission read/write/admin via
 `GET /repos/{owner}/{repo}/collaborators/{username}/permission`,
@@ -267,6 +277,55 @@ review-comment file/line context are used in memory only.
   repo setting (English default, Bangla option). Model/provider
   failures retry through the job queue with no error comment and no
   usage counted.
+
+## Autonomy boundaries (owner decisions, 2026-12-25)
+
+Per-repository opt-in toggles in the dashboard, **all default off**
+and individually enabled (`repositories.auto_fix` / `auto_approve` /
+`auto_merge`, migration `20261225000010`). Every action re-checks
+installation status, repository active/enabled, and plan at action
+time, so disabling a toggle, blocking an installation, or
+downgrading stops autonomy immediately. Actions are audited in
+`audit_log`; finding counts (never bodies) are stored on `reviews`.
+
+- **Auto-fix** (Free and Pro): after a review with Critical/Warning
+  findings, and via `@rexio-niuna fix` (same author/collaborator
+  authorization as other commands), Niuna commits fixes directly to
+  the PR branch as ONE bot commit via the Git Data API
+  (blob/tree/commit/non-force ref update, parented on the evaluated
+  head — a moved head fails instead of being overwritten). Each fix
+  counts 1 review (`auto_fix` / `command_fix` usage, same claim and
+  limit admission as reviews). Safety bounds: never on fork, draft,
+  or bot-authored PRs; at most 3 attempts per PR (schema-capped);
+  Niuna's own fix commit re-reviews with auto-fix suppressed, so it
+  cannot loop. The model returns structured JSON with each edited
+  file's full new content; only files in the PR diff are eligible
+  (max 10 files, 32 KB each, 256 KB total), and workflow files,
+  secret-bearing files (`.env*`, `*.pem`, `*.key`, credentials),
+  lockfiles, generated code, and binaries are never rewritten.
+  Finding bodies are never stored, so the fix flow re-derives issues
+  from the current diff in memory. Missing Contents-write
+  permission posts one explanatory comment and stops — no retries.
+- **Auto-approve** (Pro only): when the latest completed review has
+  no Critical/Warning findings (suggestions do not block), Niuna
+  submits an APPROVE review for that head, once per head.
+- **Auto-merge** (Pro only): squash-merge only when all CI checks
+  pass (check runs plus legacy combined status; unreadable legacy
+  status fails closed; Niuna's own check run is excluded), the
+  stored clean counts are for exactly the current head, and the PR
+  is approved (Niuna or human) with no outstanding
+  changes-requested. Evaluated after a clean review and again on
+  `check_suite` / `status` / `pull_request_review` webhooks
+  (`autonomy_merge` jobs). Branch protection is never bypassed or
+  forced: a GitHub refusal posts one status comment per head.
+
+Owner checklist for autonomy: apply migration
+`20261225000010_autonomy_boundaries.sql`; in the GitHub App settings
+upgrade Contents to **Read and write**, add Commit statuses
+**Read-only**, and subscribe to `check_suite`, `status`, and
+`pull_request_review` events (installations must re-approve the new
+permissions). Until then auto-fix and auto-merge degrade as
+described above; everything else keeps working.
 
 ## LLM model configuration (database-based)
 
