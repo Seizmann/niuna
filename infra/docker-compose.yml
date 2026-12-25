@@ -28,8 +28,9 @@ services:
       GITHUB_OAUTH_CLIENT_ID: ${GITHUB_OAUTH_CLIENT_ID:-}
       GITHUB_OAUTH_CLIENT_SECRET: ${GITHUB_OAUTH_CLIENT_SECRET:-}
       COOKIE_DOMAIN: ${COOKIE_DOMAIN:-}
-      # Niuna Console origin (step 9); empty = production default
-      # https://niuna-admin.rexio.pro in the backend config.
+      # Niuna Console origin (step 9); private, set in the server
+      # .env only. Empty disables console CORS and the /console
+      # sign-in redirect (no committed default).
       CONSOLE_ORIGIN: ${CONSOLE_ORIGIN:-}
       # Polar billing (step 7b); empty until the owner wires it.
       POLAR_ACCESS_TOKEN: ${POLAR_ACCESS_TOKEN:-}

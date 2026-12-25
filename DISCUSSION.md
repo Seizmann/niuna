@@ -49,8 +49,10 @@ decided unless it is under "Decided by Sijan".
     (2026-12-24)
 17. Database: Supabase Postgres. (2026-12-24)
 18. Domains: frontend `niuna.rexio.pro` (Vercel), backend API
-    `niuna-api.rexio.pro` (home server), admin
-    `niuna-admin.rexio.pro` (Vercel). (2026-12-24)
+    `niuna-api.rexio.pro` (home server), admin on a private Vercel
+    origin that is not published in this repository (owner
+    decision 2026-12-25; earlier drafts named it publicly).
+    (2026-12-24)
 19. Code: one monorepo (frontend + backend), kept under Seizmann,
     not under the SpritexAI organization. The GitHub App
     registration itself stays under the SpritexAI organization.
