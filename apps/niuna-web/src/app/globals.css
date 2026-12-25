@@ -329,3 +329,37 @@ textarea.mono{font-family:var(--font-geist-mono),monospace;font-size:13.5px}
 .state-panel .limit-note{margin-top:0;width:100%}
 .form-error{color:#b3261e}
 .btn[disabled],.list-row[disabled]{opacity:.55;cursor:not-allowed}
+
+/* ---------- docs / legal pages ---------- */
+.doc-head{background:var(--ink);color:#fff}
+.doc-head-copy{padding:56px 0 64px;max-width:760px}
+.doc-eyebrow{text-align:left;color:var(--emerald-bright)}
+.doc-head h1{font-size:clamp(36px,4.5vw,54px);letter-spacing:-.02em;font-weight:500;margin:16px 0 14px}
+.doc-intro{color:#a9beb2;font-size:17px;line-height:1.65}
+.doc-updated{color:#8fa89a;font-family:var(--font-geist-mono),monospace;font-size:12.5px;margin-top:18px}
+.doc{max-width:760px;padding:56px 0 96px}
+.doc h2{font-size:26px;letter-spacing:-.01em;font-weight:500;margin:48px 0 16px;padding-top:8px;scroll-margin-top:24px}
+.doc p{line-height:1.65;font-size:15.5px;color:var(--muted)}
+.doc p + p{margin-top:12px}
+.doc strong{color:#0c1712;font-weight:600}
+.doc a{color:#0a8a5f;text-decoration:underline;text-underline-offset:3px}
+.doc a:hover{color:#067a52}
+.doc code{font-family:var(--font-geist-mono),monospace;font-size:13.5px;background:#e9f1eb;border:1px solid var(--line);border-radius:6px;padding:2px 7px;color:#0c5c3f;white-space:nowrap}
+.doc ul,.doc ol{display:grid;gap:12px;margin:16px 0 0;padding-left:22px;font-size:15.5px;line-height:1.65}
+.doc li{color:var(--muted)}
+.doc li::marker{color:#0a8a5f}
+.doc dl{display:grid;gap:18px;margin-top:20px}
+.doc dt{font-weight:600;font-size:15.5px;color:#0c1712}
+.doc dt code{white-space:normal}
+.doc dd{color:var(--muted);font-size:15px;line-height:1.65;margin-top:6px}
+.doc dd ul{margin-top:8px;padding-left:20px;font-size:14.5px}
+.doc table{width:100%;border-collapse:collapse;margin-top:20px;font-size:15px}
+.doc th{text-align:left;font-family:var(--font-geist-mono),monospace;font-size:12px;letter-spacing:.01em;color:var(--muted);font-weight:500;border-bottom:2px solid var(--line);padding:10px 14px 10px 0}
+.doc td{border-bottom:1px solid var(--line);padding:12px 14px 12px 0;vertical-align:top;line-height:1.55;color:#33443b}
+.doc .doc-faq dl{gap:26px}
+@media(max-width:760px){
+  .doc-head-copy{padding:40px 0 44px}
+  .doc{padding:40px 0 72px}
+  .doc h2{margin-top:40px}
+  .doc code{white-space:normal;word-break:break-word}
+}
