@@ -572,13 +572,14 @@ func shortSHA(sha string) string {
 // transient posting failure is returned so the job retries instead
 // of leaving the comment on "fixing".
 func (e *Engine) fixOutcome(ctx context.Context, rctx Context, pr githubapp.PullRequest, kind, state, detail string) error {
-	// Never overwrite a newer head's state: if another trigger has
-	// moved the status comment past this fix (different head, no
-	// longer fixing), that state is the current truth.
+	// Never overwrite a newer state: this outcome is only valid
+	// while the status comment still shows this fix in progress.
+	// If another trigger has moved it on (reviewing/reviewed for a
+	// newer head, or an outcome already landed), that state is the
+	// current truth and this stale outcome is dropped.
 	if fresh, err := e.Store.LoadContext(ctx, rctx.GitHubInstallationID,
 		rctx.GitHubRepositoryID, pr.Number); err == nil &&
-		fresh.StatusHeadSHA != "" && fresh.StatusHeadSHA != pr.HeadSHA &&
-		fresh.StatusState != StatusFixing {
+		fresh.StatusState != "" && fresh.StatusState != StatusFixing {
 		e.logger().Info("fix outcome skipped: newer status state owns the comment",
 			"repo", rctx.RepoFullName, "pr", pr.Number,
 			"status_state", fresh.StatusState)
