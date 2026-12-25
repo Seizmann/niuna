@@ -2,7 +2,14 @@ import Image from "next/image";
 import Link from "next/link";
 
 import { HeaderAuth } from "@/components/header-auth";
-import { GITHUB_APP_URL, LEGAL_LINKS, NAV_LINKS, SUPPORT_EMAIL } from "@/lib/site";
+import {
+  ENTITIES,
+  GITHUB_APP_URL,
+  GITHUB_REPO_URL,
+  LEGAL_LINKS,
+  NAV_LINKS,
+  SUPPORT_EMAIL,
+} from "@/lib/site";
 
 function Logo() {
   return (
@@ -41,10 +48,10 @@ export function SiteFooter() {
         <div className="footer-grid">
           <div>
             <Logo />
-            <p>A second reviewer on every pull request. Comments only, in English or Bangla.</p>
+            <p>A second reviewer on every pull request. Comments only, in English or Bangla. Open source under AGPL-3.0.</p>
           </div>
           <nav aria-label="Product">
-            <h4>Product</h4>
+            <h2>Product</h2>
             <ul>
               <li><Link href="/#product">Features</Link></li>
               <li><Link href="/#commands">Commands</Link></li>
@@ -52,16 +59,17 @@ export function SiteFooter() {
             </ul>
           </nav>
           <nav aria-label="Resources">
-            <h4>Resources</h4>
+            <h2>Resources</h2>
             <ul>
               <li><Link href="/docs">Docs</Link></li>
               <li><a href={GITHUB_APP_URL}>GitHub App</a></li>
+              <li><a href={GITHUB_REPO_URL}>Source code (AGPL-3.0)</a></li>
               <li><Link href="/dashboard">Dashboard</Link></li>
               <li><a href={`mailto:${SUPPORT_EMAIL}`}>Support</a></li>
             </ul>
           </nav>
           <nav aria-label="Legal">
-            <h4>Legal</h4>
+            <h2>Legal</h2>
             <ul>
               {LEGAL_LINKS.map(({ href, label }) => (
                 <li key={href}>
@@ -71,7 +79,11 @@ export function SiteFooter() {
             </ul>
           </nav>
         </div>
-        <p className="footer-bottom">© 2026 SpritexAI · RexiO Niuna · Code never stored</p>
+        <p className="footer-bottom">
+          © 2026 <a href={ENTITIES.organization.url}>SpritexAI</a> · RexiO Niuna, part of the
+          RexiO ecosystem · Created by{" "}
+          <a href={ENTITIES.creator.url}>{ENTITIES.creator.name}</a> · Code never stored
+        </p>
       </div>
     </footer>
   );

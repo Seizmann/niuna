@@ -1,13 +1,16 @@
 import type { Metadata } from "next";
 
 import { DocPage } from "@/components/doc-page";
+import { JsonLd } from "@/components/json-ld";
+import { legalJsonLd, pageMetadata } from "@/lib/seo";
 import { OPERATOR, SITE, SUPPORT_EMAIL } from "@/lib/site";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
   title: "Privacy Policy",
   description:
     "What RexiO Niuna collects, what it never stores (your code), how diffs are processed transiently, which subprocessors are involved, and how to request deletion.",
-};
+  path: "/privacy",
+});
 
 export default function PrivacyPage() {
   return (
@@ -17,6 +20,7 @@ export default function PrivacyPage() {
       intro={`How ${SITE.name} handles your data. The short version: your code is processed in memory to write a review and never stored.`}
       updated="December 25, 2026"
     >
+      <JsonLd data={legalJsonLd("Privacy Policy", "/privacy")} />
       <section id="who-we-are" aria-labelledby="who-we-are-h">
         <h2 id="who-we-are-h">1. Who we are</h2>
         <p>

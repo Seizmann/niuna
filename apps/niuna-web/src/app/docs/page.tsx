@@ -1,48 +1,26 @@
 import type { Metadata } from "next";
 
 import { DocPage } from "@/components/doc-page";
-import { GITHUB_APP_URL, SITE } from "@/lib/site";
+import { JsonLd } from "@/components/json-ld";
+import { docsJsonLd, pageMetadata } from "@/lib/seo";
+import { FAQ_ITEMS, GITHUB_APP_URL, GITHUB_REPO_URL } from "@/lib/site";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
   title: "Docs",
   description:
-    "Install RexiO Niuna on your repositories, run @rexio-niuna commands, tune review settings per repository, and understand plans and limits.",
-};
+    "Install RexiO Niuna, the AI code-review GitHub App by SpritexAI, run @rexio-niuna commands, tune review settings per repository, and understand plans, limits, and privacy.",
+  path: "/docs",
+});
 
-const faqs: Array<{ q: string; a: string }> = [
-  {
-    q: "Does Niuna approve or block my pull requests?",
-    a: "No. Niuna only posts comments. It never approves, requests changes, or pushes code, so it cannot block or merge anything on its own.",
-  },
-  {
-    q: "Does Niuna store my source code?",
-    a: "No. Diffs are processed transiently in memory to generate a review and are not persisted. Niuna keeps review metadata (repository, pull request, findings summary) so the dashboard can show history and usage.",
-  },
-  {
-    q: "Who can run the commands?",
-    a: "The pull request author and repository collaborators with read, write, or admin access. Comments from other bots are ignored.",
-  },
-  {
-    q: "What happens when I hit the monthly review limit?",
-    a: "Automatic reviews pause until the next cycle, and commands reply that the limit is reached. Upgrading to Pro raises the limit; usage resets at the start of each billing cycle.",
-  },
-  {
-    q: "Can I use Niuna on a private repository?",
-    a: "Yes. Niuna works on private and public repositories alike. The GitHub App only requests the permissions it needs to read pull requests and post comments.",
-  },
-  {
-    q: "How do I stop reviews on one repository but keep the installation?",
-    a: "Turn the repository off in Dashboard → Repositories. Reviews and commands stop for that repository immediately; other repositories are unaffected.",
-  },
-];
 
 export default function DocsPage() {
   return (
     <DocPage
       eyebrow="Documentation"
       title="Docs"
-      intro="Everything you need to install RexiO Niuna, run its commands, and tune how it reviews your pull requests."
+      intro="RexiO Niuna is an AI code-review GitHub App by SpritexAI, part of the RexiO ecosystem. This page covers installing it, running its commands, tuning how it reviews your pull requests, and its plans, limits, and privacy."
     >
+      <JsonLd data={docsJsonLd()} />
       <section id="getting-started" aria-labelledby="getting-started-h">
         <h2 id="getting-started-h">Getting started</h2>
         <ol>
@@ -182,8 +160,7 @@ export default function DocsPage() {
         </table>
         <p>
           Your billing cycle starts on the day you install or upgrade and repeats monthly. Plan,
-          usage, and billing state live in <a href="/dashboard/billing">Dashboard → Billing</a>;
-          paid checkout is added with billing (roadmap 7b) and is not available yet.
+          usage, and billing state live in <a href="/dashboard/billing">Dashboard → Billing</a>.
         </p>
       </section>
 
@@ -199,7 +176,7 @@ export default function DocsPage() {
       <section id="faq" aria-labelledby="faq-h" className="doc-faq">
         <h2 id="faq-h">FAQ</h2>
         <dl>
-          {faqs.map(({ q, a }) => (
+          {FAQ_ITEMS.map(({ q, a }) => (
             <div key={q}>
               <dt>{q}</dt>
               <dd>{a}</dd>
@@ -212,7 +189,8 @@ export default function DocsPage() {
         <h2 id="support-h">Support</h2>
         <p>
           Questions, bugs, or feedback? Email <a href="mailto:support@rexio.pro">support@rexio.pro</a>{" "}
-          and we will get back to you.
+          and we will get back to you. RexiO Niuna is open source under AGPL-3.0 — browse or
+          contribute to the code at <a href={GITHUB_REPO_URL}>github.com/Seizmann/niuna</a>.
         </p>
       </section>
     </DocPage>

@@ -1,13 +1,16 @@
 import type { Metadata } from "next";
 
 import { DocPage } from "@/components/doc-page";
+import { JsonLd } from "@/components/json-ld";
+import { legalJsonLd, pageMetadata } from "@/lib/seo";
 import { OPERATOR, SITE, SUPPORT_EMAIL } from "@/lib/site";
 
-export const metadata: Metadata = {
+export const metadata: Metadata = pageMetadata({
   title: "Terms of Service",
   description:
     "The terms that govern your use of RexiO Niuna: service description, plans and billing through Polar, acceptable use, availability, liability, and termination.",
-};
+  path: "/terms",
+});
 
 export default function TermsPage() {
   return (
@@ -17,6 +20,7 @@ export default function TermsPage() {
       intro={`These terms govern your use of ${SITE.name}. By installing the GitHub App or using this website, you agree to them.`}
       updated="December 25, 2026"
     >
+      <JsonLd data={legalJsonLd("Terms of Service", "/terms")} />
       <section id="service" aria-labelledby="service-h">
         <h2 id="service-h">1. The service</h2>
         <p>
