@@ -126,7 +126,52 @@ Markers used in this document:
   `POLAR_PRODUCT_ID_PRO`) is optional until wired: endpoints
   answer `503 not_configured` and meta reports
   `billing_configured: false`.
-- **DEFAULT** No free trial and no annual plan in v1.
+- **DEFAULT** No annual plan in v1. (Free trial: see "Star trial"
+  below — the earlier no-trial default is superseded.)
+
+### Star trial — 7 days of Pro for a GitHub star
+
+- **DECISION** (Sijan, 2026-12-25) "Star for 7-day Pro trial":
+  starring the public repository `Seizmann/niuna` grants **7 days
+  of Pro free, no card**. Marketing line: "Star the repo, get 7
+  days of Pro free — no card".
+- **DECISION** Once per installation, ever. The claim is recorded
+  in `installations.trial_claimed_at` / `trial_ends_at`
+  (migration `20261225000011_star_trial.sql`); a second claim
+  answers `409 trial_already_claimed`. Stored-paid installations
+  answer `409 already_paid`. Unstarring after the claim does
+  **not** revoke the trial.
+- **DECISION** Effective plan: `installations.plan` stays the
+  stored billing plan (Polar/manual grants own it). While
+  `trial_ends_at > now()` the **effective plan is paid** for every
+  limit and feature — 500 reviews, unlimited active repositories
+  (database trigger included), paid model tier, Pro autonomy
+  toggles (auto-approve/auto-merge). Billing reads the stored
+  plan only: a trial user may still buy Pro, and Polar
+  manual-plan protection is unchanged. API responses keep `plan`
+  as the stored plan and add `effective_plan` plus a `trial`
+  block (`eligible`, `claimed_at`, `ends_at`, `active`,
+  `days_left`) on overview and billing.
+- **DECISION** Claim flow: `POST /api/v1/billing/trial/claim`
+  (session + CSRF, installation resolved like checkout). The
+  backend verifies the star server-side by paginating
+  `GET /repos/Seizmann/niuna/stargazers?per_page=100` with the
+  installation token, matching the session user's numeric GitHub
+  ID (never login), capped at 50 pages, cached 60 seconds per
+  user (positive and negative — a user who stars right after a
+  failed claim may wait out the cache). Not starred:
+  `403 {"error":"star_required","repo_url":"https://github.com/Seizmann/niuna"}`.
+  Success: `200 {"trial":{"claimed_at":…,"ends_at":…,"active":true,"days_left":7}}`
+  via one atomic conditional update (race-safe).
+- **DECISION** Trial usage windows: while the trial is active,
+  usage counts in the trial window `[trial_claimed_at,
+  trial_ends_at)` against the 500 paid limit (pre-claim free
+  usage does not consume trial quota). After expiry, counting
+  returns to the monthly anchored cycle, but usage created
+  inside the trial window is **excluded** from the free count —
+  trial usage never eats the free allowance. Dashboard usage,
+  limit enforcement, and the admin detail all share this rule
+  (`review.UsageWindow`).
 - **DEFAULT** Cancellation keeps the paid plan until the end of the
   paid cycle, then the installation falls back to free limits.
 - **DECISION** (Sijan, 2026-12-25) Refund policy published at
