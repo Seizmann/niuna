@@ -182,6 +182,14 @@ type Store interface {
 	Subscription(ctx context.Context, installationID string) (*Subscription, error)
 }
 
+// Billing is the Polar checkout/portal boundary (step 7b),
+// implemented by internal/billing in main.
+type Billing interface {
+	Configured() bool
+	CreateCheckout(ctx context.Context, installation Installation, user User) (string, error)
+	CreatePortalSession(ctx context.Context, installation Installation) (string, error)
+}
+
 // Options configures the dashboard handler.
 type Options struct {
 	// Store may be nil when DATABASE_URL is unconfigured; every
@@ -206,7 +214,9 @@ type Options struct {
 	// AllowedOrigins are the exact CORS origins (website origin,
 	// plus localhost development origins outside production).
 	AllowedOrigins []string
-	Logger         *slog.Logger
+	// Billing may be nil/unconfigured; checkout then answers 503.
+	Billing Billing
+	Logger  *slog.Logger
 	// Now is injectable for tests; nil means time.Now.
 	Now func() time.Time
 }
@@ -221,6 +231,7 @@ type handler struct {
 	cookieDomain   string
 	secureCookies  bool
 	allowedOrigins map[string]bool
+	billingClient  Billing
 	logger         *slog.Logger
 	now            func() time.Time
 }
@@ -247,6 +258,7 @@ func New(opts Options) http.Handler {
 		cookieDomain:   opts.CookieDomain,
 		secureCookies:  opts.SecureCookies,
 		allowedOrigins: make(map[string]bool, len(opts.AllowedOrigins)),
+		billingClient:  opts.Billing,
 		logger:         logger,
 		now:            now,
 	}
@@ -263,6 +275,8 @@ func New(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/dashboard/repositories", h.session(http.HandlerFunc(h.repositories)))
 	mux.Handle("PATCH /api/v1/dashboard/repositories/{id}", h.csrf(h.session(http.HandlerFunc(h.patchRepository))))
 	mux.Handle("GET /api/v1/dashboard/billing", h.session(http.HandlerFunc(h.billing)))
+	mux.Handle("POST /api/v1/billing/checkout", h.csrf(h.session(http.HandlerFunc(h.billingCheckout))))
+	mux.Handle("POST /api/v1/billing/portal", h.csrf(h.session(http.HandlerFunc(h.billingPortal))))
 	mux.Handle("GET /api/v1/dashboard/settings", h.session(http.HandlerFunc(h.settings)))
 	mux.HandleFunc("/api/v1/", h.fallback)
 
@@ -276,7 +290,8 @@ func (h *handler) fallback(w http.ResponseWriter, r *http.Request) {
 	case "/api/v1/auth/github/start", "/api/v1/auth/github/callback",
 		"/api/v1/auth/logout", "/api/v1/me",
 		"/api/v1/dashboard/overview", "/api/v1/dashboard/repositories",
-		"/api/v1/dashboard/billing", "/api/v1/dashboard/settings":
+		"/api/v1/dashboard/billing", "/api/v1/dashboard/settings",
+		"/api/v1/billing/checkout", "/api/v1/billing/portal":
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed",
 			"method not allowed for this route")
 	default:

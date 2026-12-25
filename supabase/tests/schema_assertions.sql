@@ -16,7 +16,7 @@ declare
   expected_tables text[] := array[
     'users', 'installations', 'repositories', 'usage_events',
     'reviews', 'subscriptions', 'jobs', 'llm_models',
-    'sessions', 'user_installations'
+    'sessions', 'user_installations', 'billing_events'
   ];
   expected_indexes text[] := array[
     'installations_account_idx', 'repositories_active_idx',
@@ -25,7 +25,8 @@ declare
     'reviews_repository_idx',
     'subscriptions_provider_subscription_key', 'jobs_claim_idx',
     'llm_models_tier_priority_idx', 'sessions_user_idx',
-    'user_installations_installation_idx'
+    'user_installations_installation_idx',
+    'billing_events_installation_idx'
   ];
   idx text;
 begin

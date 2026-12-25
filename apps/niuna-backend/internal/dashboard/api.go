@@ -296,6 +296,7 @@ func (h *handler) billing(w http.ResponseWriter, r *http.Request) {
 			"usage":                    nil,
 			"subscription":             nil,
 			"polar_checkout_available": false,
+			"polar_portal_available":   false,
 		})
 		return
 	}
@@ -309,15 +310,14 @@ func (h *handler) billing(w http.ResponseWriter, r *http.Request) {
 		h.writeInternal(w, "load subscription for billing", err)
 		return
 	}
-	// Polar checkout lands in step 7b; until then the dashboard
-	// shows real plan/usage with checkout explicitly unavailable.
 	writeJSON(w, http.StatusOK, map[string]any{
 		"installation":             installation,
 		"installations":            installations,
 		"plan":                     installation.Plan,
 		"usage":                    usage,
 		"subscription":             subscription,
-		"polar_checkout_available": false,
+		"polar_checkout_available": h.billingConfigured(),
+		"polar_portal_available":   h.billingConfigured() && subscription != nil,
 	})
 }
 
@@ -332,4 +332,64 @@ func (h *handler) settings(w http.ResponseWriter, r *http.Request) {
 		"user":          user,
 		"installations": nonNilInstallations(installations),
 	})
+}
+
+func (h *handler) billingConfigured() bool {
+	return h.billingClient != nil && h.billingClient.Configured()
+}
+
+// billingCheckout creates a Polar checkout session for the
+// resolved installation (ownership-checked by
+// resolveInstallation) and returns the hosted checkout URL.
+func (h *handler) billingCheckout(w http.ResponseWriter, r *http.Request) {
+	if !h.billingConfigured() {
+		writeError(w, http.StatusServiceUnavailable, "not_configured",
+			"Polar checkout is not configured on this server yet")
+		return
+	}
+	installation, _, ok := h.resolveInstallation(w, r)
+	if !ok {
+		return
+	}
+	if installation == nil {
+		writeError(w, http.StatusNotFound, "installation_not_found",
+			"install RexiO Niuna on GitHub first")
+		return
+	}
+	if installation.Plan == "paid" {
+		writeError(w, http.StatusConflict, "already_paid",
+			"Pro is already active on this installation")
+		return
+	}
+	url, err := h.billingClient.CreateCheckout(r.Context(), *installation, userFrom(r.Context()))
+	if err != nil {
+		h.writeInternal(w, "create polar checkout", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"checkout_url": url})
+}
+
+// billingPortal opens the Polar customer portal for the resolved
+// installation (manage subscription, invoices, cancellation).
+func (h *handler) billingPortal(w http.ResponseWriter, r *http.Request) {
+	if !h.billingConfigured() {
+		writeError(w, http.StatusServiceUnavailable, "not_configured",
+			"Polar billing is not configured on this server yet")
+		return
+	}
+	installation, _, ok := h.resolveInstallation(w, r)
+	if !ok {
+		return
+	}
+	if installation == nil {
+		writeError(w, http.StatusNotFound, "installation_not_found",
+			"install RexiO Niuna on GitHub first")
+		return
+	}
+	url, err := h.billingClient.CreatePortalSession(r.Context(), *installation)
+	if err != nil {
+		h.writeInternal(w, "create polar portal session", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"portal_url": url})
 }

@@ -36,6 +36,11 @@ type Options struct {
 	// AuthConfigured is reported by /api/v1/meta (boolean only):
 	// whether GitHub dashboard sign-in credentials are set.
 	AuthConfigured bool
+	// PolarWebhook is the Polar billing webhook handler
+	// (POST /webhooks/polar, step 7b). When nil, 503.
+	PolarWebhook http.Handler
+	// BillingConfigured is reported by /api/v1/meta (boolean only).
+	BillingConfigured bool
 	// API is the auth + dashboard handler mounted under /api/v1/
 	// (except /api/v1/meta, which stays here). When nil, those
 	// routes answer the JSON 404.
@@ -49,6 +54,8 @@ type handler struct {
 	webhook             http.Handler
 	githubAppConfigured bool
 	authConfigured      bool
+	polarWebhook        http.Handler
+	billingConfigured   bool
 	api                 http.Handler
 	logger              *slog.Logger
 }
@@ -63,6 +70,8 @@ func New(opts Options) http.Handler {
 		env: opts.Env, db: opts.DB, webhook: opts.Webhook,
 		githubAppConfigured: opts.GitHubAppConfigured,
 		authConfigured:      opts.AuthConfigured,
+		polarWebhook:        opts.PolarWebhook,
+		billingConfigured:   opts.BillingConfigured,
 		api:                 opts.API, logger: logger,
 	}
 
@@ -77,6 +86,7 @@ func New(opts Options) http.Handler {
 		mux.Handle("/api/v1/", h.api)
 	}
 	mux.HandleFunc("POST /webhooks/github", h.githubWebhook)
+	mux.HandleFunc("POST /webhooks/polar", h.polarWebhookRoute)
 	mux.HandleFunc("/", h.fallback)
 
 	return h.recoverPanic(h.requestID(h.accessLog(mux)))
@@ -139,6 +149,7 @@ func (h *handler) meta(w http.ResponseWriter, r *http.Request) {
 		"environment":           h.env,
 		"github_app_configured": h.githubAppConfigured,
 		"auth_configured":       h.authConfigured,
+		"billing_configured":    h.billingConfigured,
 	})
 }
 
@@ -153,9 +164,20 @@ func (h *handler) githubWebhook(w http.ResponseWriter, r *http.Request) {
 	h.webhook.ServeHTTP(w, r)
 }
 
+func (h *handler) polarWebhookRoute(w http.ResponseWriter, r *http.Request) {
+	if h.polarWebhook == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"status": "not_configured",
+			"error":  "polar billing webhook is not configured",
+		})
+		return
+	}
+	h.polarWebhook.ServeHTTP(w, r)
+}
+
 func (h *handler) fallback(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
-	case "/healthz", "/readyz", "/api/v1/meta", "/webhooks/github":
+	case "/healthz", "/readyz", "/api/v1/meta", "/webhooks/github", "/webhooks/polar":
 		writeError(w, r, http.StatusMethodNotAllowed, "method_not_allowed",
 			"method not allowed for this route")
 	default:
