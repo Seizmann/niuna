@@ -17,7 +17,7 @@ import (
 
 func sign(key []byte, id string, ts int64, body string) string {
 	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte(fmt.Sprintf("%s.%d.%s", id, ts, body)))
+	fmt.Fprintf(mac, "%s.%d.%s", id, ts, body)
 	return "v1," + base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
