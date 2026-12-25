@@ -18,12 +18,13 @@
 </p>
 
 > [!NOTE]
-> **Status: in development.** The monorepo foundation and database schema
-> are merged and CI is green, but the bot is not publicly installable yet.
-> The plan is a beta on
-> the maintainer's own repositories first, then a public launch. The full
-> specification lives in [`REQUIREMENT.md`](REQUIREMENT.md), with the
-> decision log behind it in [`DISCUSSION.md`](DISCUSSION.md).
+> **Status: launched.** RexiO Niuna is live and publicly installable:
+> website and dashboard at [niuna.rexio.pro](https://niuna.rexio.pro),
+> GitHub App at
+> [github.com/apps/rexio-niuna](https://github.com/apps/rexio-niuna),
+> open source under AGPL-3.0. The full specification lives in
+> [`REQUIREMENT.md`](REQUIREMENT.md), with the decision log behind it
+> in [`DISCUSSION.md`](DISCUSSION.md).
 
 ## ✨ What Niuna does
 
@@ -81,7 +82,7 @@ the plan limit.
 ## 🔄 How it works
 
 1. **Install** the RexiO Niuna GitHub App on your account or organization
-   and choose repositories. *(Planned — not yet public.)*
+   and choose repositories: [github.com/apps/rexio-niuna](https://github.com/apps/rexio-niuna).
 2. **Open a pull request.** Niuna reviews it automatically and posts a
    summary comment plus inline comments with severity levels. A neutral
    check run reports progress without ever blocking the merge.
@@ -141,8 +142,11 @@ One pnpm-workspace monorepo, open source under AGPL-3.0:
 ```text
 apps/
   niuna-web/       Next.js website, dashboard, and docs
+                   (apps/niuna-web/README.md)
   niuna-backend/   Go backend API (webhooks, review engine, billing)
-  niuna-admin/     React + Vite admin SPA
+                   (apps/niuna-backend/README.md)
+  niuna-admin/     React + Vite Niuna Console SPA
+                   (apps/niuna-admin/README.md)
 packages/
   config/          Shared TypeScript configuration
 assets/
@@ -150,7 +154,7 @@ assets/
   niuna-avatar.png Bot avatar (512×512)
 ```
 
-| Piece | Stack | Planned home |
+| Piece | Stack | Home |
 | --- | --- | --- |
 | Website & dashboard | Next.js | `niuna.rexio.pro` (Vercel) |
 | Backend API | Go | `niuna-api.rexio.pro` (maintainer's home server) |
@@ -244,26 +248,29 @@ Each step lands as its own branch and pull request with human review.
 - [x] **7a. Plans and limits enforcement** — race-safe usage limits,
   cycle reset, limit comments
 - [x] **7b. Billing** — Polar checkout + customer portal from the
-  dashboard, signed webhook plan sync (owner env wiring to go live)
+  dashboard, signed webhook plan sync
 - [x] **8. Website** — 8a landing + dashboard UI per Figma design;
   8b GitHub sign-in + live dashboard data; 8c docs, privacy, terms,
   and refund pages live at /docs, /privacy, /terms, /refund
 - [x] **9. Admin app** — Niuna Console: installations, usage,
-  revenue, blocking, LLM models, TOTP (implemented; deploy pending)
+  revenue, blocking, LLM models, TOTP
 - [x] **10. Beta** on the maintainer's own repositories — beta in
   progress on the owner's repositories
 - [x] **10b. Autonomy boundaries** — per-repository opt-in auto-fix
   (Free and Pro), auto-approve and auto-merge (Pro only), all default
-  off; `fix` command; dashboard toggles with Pro gating (owner GitHub
-  App permission upgrade pending, see below)
-- [ ] **11. Public launch**
+  off; `fix` command; dashboard toggles with Pro gating
+- [x] **11. Public launch** — live at niuna.rexio.pro, publicly
+  installable GitHub App, Polar billing, SEO/AEO with sitemap and
+  structured data
 
 ## 🔑 Owner setup: GitHub App permissions for autonomy
 
 Autonomy (auto-fix, auto-approve, auto-merge) needs GitHub App
 permissions beyond the original review-only set. The owner approved
-this upgrade on 2026-12-25; applying it is a manual step in the
-GitHub App settings (SpritexAI organization → RexiO Niuna):
+and applied this upgrade on 2026-12-25 in the GitHub App settings
+(SpritexAI organization → RexiO Niuna), and the owner's installation
+has re-approved it; the steps below are kept as the record for any
+future permission change:
 
 1. **Permissions**: upgrade **Contents** from read-only to **read and
    write**, and add **Commit statuses: read-only**. (Issues read/write,
@@ -278,7 +285,7 @@ GitHub App settings (SpritexAI organization → RexiO Niuna):
    permissions on GitHub before autonomy can act on them; new
    installations grant them at install time.
 
-Until the upgrade and re-approval happen, everything degrades
+For installations that have not re-approved yet, everything degrades
 gracefully: reviews, comments, and commands keep working as before;
 auto-fix posts one explanatory comment about the missing
 Contents-write permission and stops instead of retrying; auto-merge
