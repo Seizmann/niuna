@@ -3,16 +3,16 @@
 
 function average(values) {
   let total = 0;
-  // Bug: off-by-one — i <= values.length reads past the end,
-  // adding undefined and making the result NaN.
-  for (let i = 0; i <= values.length; i++) {
+  for (let i = 0; i < values.length; i++) {
     total += values[i];
   }
   return total / values.length;
 }
 
 function getDisplayName(user) {
-  // Bug: crashes when user is null or undefined.
+  if (user == null || user.profile == null || user.profile.name == null) {
+    return "";
+  }
   return user.profile.name.toUpperCase();
 }
 
