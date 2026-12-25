@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 360" width="1200" height="360" role="img" aria-labelledby="title desc">
-  <title id="title">RexiO Niuna — AI code review for pull requests</title>
+  <title id="title">RexiO Niuna — autonomous GitHub agent for pull requests</title>
   <desc id="desc">Animated banner with the RexiO Niuna comment-bubble logo: code brackets and a review checkmark.</desc>
 
   <defs>
@@ -32,7 +32,7 @@
   </defs>
 
   <style>
-    .wordmark { font-family: Inter, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 74px; font-weight: 800; letter-spacing: -1.5px; }
+    .wordmark { font-family: Fraunces, Georgia, "Times New Roman", serif; font-size: 84px; font-weight: 600; letter-spacing: -1px; }
     .tagline  { font-family: Inter, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 29px; font-weight: 500; }
     .chipText { font-family: Inter, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; font-size: 16px; font-weight: 600; }
     .sym      { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-weight: 700; }
@@ -116,23 +116,23 @@
     </g>
 
     <!-- Wordmark and tagline -->
-    <text class="wordmark" x="368" y="152" fill="#F7F8FA">RexiO <tspan fill="#0E9F6E">Niuna</tspan></text>
-    <text class="tagline" x="372" y="202" fill="#C7D2E0">AI code review for pull requests</text>
+    <text class="wordmark" x="368" y="152" fill="#F7F8FA">Niuna<tspan fill="#10B981">.</tspan></text>
+    <text class="tagline" x="372" y="202" fill="#C7D2E0">It reviews. It fixes. It approves. It merges.</text>
     <circle class="liveDot" cx="380" cy="228" r="5" fill="#F5A524"/>
-    <text class="chipText" x="396" y="234" fill="#8FA3B8">Comments only — the merge decision stays with humans</text>
+    <text class="chipText" x="396" y="234" fill="#8FA3B8">Autonomous within boundaries you define — every toggle defaults off</text>
 
     <!-- Feature chips -->
     <g class="chip chip1">
-      <rect x="368" y="256" width="128" height="38" rx="19" fill="#0E9F6E" fill-opacity="0.14" stroke="#0E9F6E" stroke-opacity="0.55"/>
-      <text class="chipText" x="432" y="281" fill="#7FE3BC" text-anchor="middle">Auto review</text>
+      <rect x="368" y="256" width="118" height="38" rx="19" fill="#0E9F6E" fill-opacity="0.14" stroke="#0E9F6E" stroke-opacity="0.55"/>
+      <text class="chipText" x="427" y="281" fill="#7FE3BC" text-anchor="middle">Auto review</text>
     </g>
     <g class="chip chip2">
-      <rect x="508" y="256" width="196" height="38" rx="19" fill="#2E90FA" fill-opacity="0.12" stroke="#2E90FA" stroke-opacity="0.5"/>
-      <text class="chipText" x="606" y="281" fill="#9CCBFF" text-anchor="middle">Incremental re-review</text>
+      <rect x="498" y="256" width="158" height="38" rx="19" fill="#2E90FA" fill-opacity="0.12" stroke="#2E90FA" stroke-opacity="0.5"/>
+      <text class="chipText" x="577" y="281" fill="#9CCBFF" text-anchor="middle">Auto-fix · opt-in</text>
     </g>
     <g class="chip chip3">
-      <rect x="716" y="256" width="164" height="38" rx="19" fill="#F5A524" fill-opacity="0.12" stroke="#F5A524" stroke-opacity="0.55"/>
-      <text class="chipText" x="798" y="281" fill="#FFD08A" text-anchor="middle">English + Bangla</text>
+      <rect x="668" y="256" width="212" height="38" rx="19" fill="#F5A524" fill-opacity="0.12" stroke="#F5A524" stroke-opacity="0.55"/>
+      <text class="chipText" x="774" y="281" fill="#FFD08A" text-anchor="middle">Approve + merge · opt-in</text>
     </g>
     <g class="chip chip4">
       <rect x="892" y="256" width="172" height="38" rx="19" fill="#F7F8FA" fill-opacity="0.07" stroke="#F7F8FA" stroke-opacity="0.35"/>
