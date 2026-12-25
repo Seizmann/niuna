@@ -50,7 +50,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
           ))}
         </nav>
         <div className="side-usage">
-          <span className="mono">USAGE THIS CYCLE</span>
+          <span className="mono">Usage this cycle</span>
           <b>{usage.used} / {usage.limit} reviews</b>
           <div className="progress" role="img" aria-label={`${usage.used} of ${usage.limit} reviews used`}>
             <i style={{ width: `${(usage.used / usage.limit) * 100}%` }} />
@@ -58,7 +58,7 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
           <small>Resets {usage.resets}</small>
         </div>
         <div className="side-pro">
-          <span className="pro-tag">PRO</span>
+          <span className="pro-tag">Pro</span>
           <b>500 reviews / month</b>
           <p>Unlimited repositories</p>
           <Link className="btn btn-primary" href="/dashboard/billing">Upgrade — $9/mo</Link>
@@ -72,14 +72,14 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
             <Image src="/niuna-avatar.png" alt="" width={30} height={30} />
             RexiO Niuna
           </Link>
-          <span className="free-chip-mobile">FREE</span>
+          <span className="free-chip-mobile">Free</span>
         </div>
         <header className="topbar">
           <div>
             <h1>{title}</h1>
             <p className="crumb">{crumb}</p>
           </div>
-          <span className="plan-badge">FREE PLAN</span>
+          <span className="plan-badge">Free plan</span>
           <span className="user-chip">
             <span className="avatar" aria-hidden="true">S</span> {account.login}
           </span>
