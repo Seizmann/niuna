@@ -1888,37 +1888,83 @@ h3 {
 
 /* ---------- responsive ---------- */
 
+/* Grid/flex children must be allowed to shrink below their
+   min-content size; otherwise long chart labels, tables and KPI
+   text force the whole page wider than a phone viewport. */
+.card,
+.kpi-card,
+.table-card,
+.grid-2-1 > *,
+.content > * {
+  min-width: 0;
+}
+
+.bar-chart {
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.bar-label {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.table-scroll {
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+}
+
 @media (max-width: 1180px) {
   .kpi-grid-5 {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .grid-2-1 {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
 @media (max-width: 900px) {
   .kpi-grid {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
 @media (max-width: 760px) {
+  html,
+  body {
+    overflow-x: clip;
+  }
+
   .shell,
   .shell-collapsed {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+    width: 100%;
   }
 
   .sidebar {
     display: none;
   }
 
+  .main-column {
+    width: 100%;
+    min-width: 0;
+  }
+
   .topbar {
+    width: 100%;
     padding: 12px 16px;
     background: var(--ink);
     border-bottom: 0;
     color: #fff;
+  }
+
+  .crumb {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .crumb-root,
@@ -1933,9 +1979,11 @@ h3 {
 
   .topbar-user {
     margin-left: auto;
+    flex: none;
   }
 
   .content {
+    width: 100%;
     padding: 20px 16px 96px;
     gap: 14px;
   }
@@ -1944,24 +1992,165 @@ h3 {
     font-size: 24px;
   }
 
+  .page-head-actions {
+    width: 100%;
+  }
+
+  .page-head-actions .btn {
+    flex: 1 1 auto;
+  }
+
+  /* Even two-column KPI grid: equal widths and row heights, labels
+     truncate on one line instead of wrapping unevenly. */
+  .kpi-grid,
   .kpi-grid-5 {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .kpi-card {
+    padding: 15px;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .kpi-grid-5 .kpi-card:last-child:nth-child(odd) {
+    grid-column: span 2;
+  }
+
+  .kpi-label {
+    font-size: 10px;
+    letter-spacing: 0.07em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .kpi-value {
-    font-size: 25px;
+    font-size: 24px;
+    white-space: nowrap;
+  }
+
+  .kpi-sub {
+    font-size: 12.5px;
+    margin-top: auto;
   }
 
   .card {
     padding: 17px;
   }
 
+  .card-head {
+    flex-wrap: wrap;
+  }
+
+  .legend {
+    margin-left: auto;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    text-align: right;
+  }
+
+  /* Chart fits the card: bars share the width, every other date
+     label is hidden so labels never clip at the right edge. */
+  .bar-chart {
+    gap: 4px;
+    height: 170px;
+    padding-inline: 8px;
+  }
+
+  .bar-col {
+    min-width: 0;
+  }
+
+  .bar-stack,
+  .bar-pair {
+    width: min(30px, 82%);
+  }
+
+  .bar-label {
+    font-size: 9px;
+    /* Alternate labels are hidden, so a visible label may use the
+       neighbouring column's space instead of truncating. */
+    width: max-content;
+    max-width: none;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .bar-col:nth-child(even) .bar-label {
+    visibility: hidden;
+  }
+
+  .chart-total {
+    font-size: 26px;
+  }
+
+  .activity-row time {
+    display: none;
+  }
+
+  .health-row {
+    flex-wrap: wrap;
+  }
+
+  .mix-foot > div {
+    flex-wrap: wrap;
+  }
+
   .table-card {
     padding: 0;
   }
 
+  .table-card-head {
+    padding: 17px 17px 0;
+  }
+
+  .table-toolbar {
+    padding: 14px;
+    gap: 10px;
+  }
+
+  .search-box {
+    flex: 1 1 100%;
+    width: auto;
+  }
+
+  .filter-chips {
+    max-width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+
+  .filter-chips::-webkit-scrollbar {
+    display: none;
+  }
+
+  .filter-chip {
+    flex: none;
+  }
+
+  .table {
+    min-width: 640px;
+  }
+
+  .pagination {
+    padding: 12px 14px;
+  }
+
+  .model-text {
+    min-width: 0;
+    flex: 1 1 150px;
+  }
+
+  .model-row {
+    padding: 13px 14px;
+  }
+
   .form-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .gate-card {
@@ -1970,11 +2159,12 @@ h3 {
 
   .mobile-nav {
     display: grid;
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     position: fixed;
     left: 0;
     right: 0;
     bottom: 0;
+    width: 100%;
     z-index: 40;
     background: var(--ink);
     padding: 8px 6px calc(8px + env(safe-area-inset-bottom));
@@ -1990,6 +2180,14 @@ h3 {
     font-weight: 500;
     padding: 5px 0;
     border-radius: 9px;
+    min-width: 0;
+  }
+
+  .mobile-nav-item span {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .mobile-nav-on {
@@ -2004,7 +2202,22 @@ h3 {
   }
 
   .detail-list > div {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
     gap: 4px;
+  }
+
+  .drawer {
+    width: min(440px, 100vw);
+    padding: 18px;
+  }
+
+  .overlay {
+    padding: 12px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-row {
+    animation: none;
   }
 }
