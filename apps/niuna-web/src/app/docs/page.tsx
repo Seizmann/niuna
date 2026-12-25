@@ -20,7 +20,7 @@ const faqs: Array<{ q: string; a: string }> = [
   },
   {
     q: "Who can run the commands?",
-    a: "Repository collaborators with write access. Comments from pull request authors, first-time contributors, and other bots are ignored.",
+    a: "The pull request author and repository collaborators with read, write, or admin access. Comments from other bots are ignored.",
   },
   {
     q: "What happens when I hit the monthly review limit?",
@@ -77,7 +77,8 @@ export default function DocsPage() {
         <h2 id="commands-h">Commands</h2>
         <p>
           Mention <code>@rexio-niuna</code> in a pull request comment. Commands are available to
-          collaborators with write access; comments from other users and bots are ignored.
+          the pull request author and collaborators with read, write, or admin access; comments
+          from other bots are ignored.
         </p>
         <dl>
           <dt>
@@ -91,11 +92,11 @@ export default function DocsPage() {
           </dt>
           <dd>Posts a short summary of what the pull request changes, without inline findings.</dd>
           <dt>
-            <code>@rexio-niuna explain</code>
+            <code>@rexio-niuna explain &lt;question&gt;</code>
           </dt>
           <dd>
-            Explains a specific finding in more depth — quote or reply to the inline comment you
-            want explained.
+            Explains the pull request in more depth. Everything after the command on the same
+            line is treated as an optional question and answered first.
           </dd>
         </dl>
       </section>

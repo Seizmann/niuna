@@ -20,8 +20,8 @@ export default function RefundPage() {
       <section id="cancellation" aria-labelledby="cancellation-h">
         <h2 id="cancellation-h">1. Cancelling your subscription</h2>
         <p>
-          You can cancel Pro at any time from <a href="/dashboard/billing">Dashboard → Billing</a>{" "}
-          or by emailing <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>. Cancelling stops
+          In-app cancellation is planned alongside paid checkout (roadmap 7b). Until then, cancel
+          by emailing <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>. Cancelling stops
           future renewals; you keep Pro features until the end of the period you already paid
           for. Afterwards your installation falls back to the Free plan automatically — nothing
           is deleted by cancelling, and you can subscribe again whenever you like.

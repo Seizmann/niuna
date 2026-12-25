@@ -33,9 +33,10 @@ export default function PrivacyPage() {
         <h2 id="what-we-collect-h">2. What we collect</h2>
         <ul>
           <li>
-            <strong>GitHub account and installation metadata.</strong> Your GitHub login,
-            account type (personal or organization), the installations of the Niuna GitHub App,
-            and the repositories it is enabled on.
+            <strong>GitHub account and installation metadata.</strong> Your GitHub login, display
+            name, and avatar URL, the email address when GitHub supplies it, your account type
+            (personal or organization), the installations of the Niuna GitHub App, and the
+            repositories it is enabled on.
           </li>
           <li>
             <strong>Usage events.</strong> That a review or command ran, when, in which
