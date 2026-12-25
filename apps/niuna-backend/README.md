@@ -1,11 +1,32 @@
-# niuna-backend
+<p align="center">
+  <img src="../../assets/hero-backend.svg" alt="Niuna Backend — Go API, review engine, and billing" width="100%">
+</p>
+
+<p align="center">
+  <strong>The engine room of RexiO Niuna.</strong><br>
+  GitHub webhooks, the review engine, opt-in autonomy, Polar billing,
+  and the dashboard/console APIs — one Go service, live at
+  <a href="https://niuna-api.rexio.pro/api/v1/meta">niuna-api.rexio.pro</a>.
+</p>
+
+<p align="center">
+  <a href="https://github.com/Seizmann/niuna/actions/workflows/backend.yml"><img src="https://github.com/Seizmann/niuna/actions/workflows/backend.yml/badge.svg" alt="Backend CI"></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/Go-backend-00add8.svg" alt="Go">
+  <img src="https://img.shields.io/badge/Postgres-metadata%20only-336791.svg" alt="Postgres, metadata only">
+</p>
+
+> Part of the [RexiO Niuna](../../README.md) monorepo. Product
+> decisions live in [`REQUIREMENT.md`](../../REQUIREMENT.md); this
+> README is the operator and contributor guide for the backend.
 
 Go backend for RexiO Niuna: HTTP API, GitHub webhook receiver, review
 engine, and the Postgres-backed job worker. It is the only component
 that talks to the database (Supabase Postgres) and the only holder of
-backend secrets.
+backend secrets. User code and diffs are processed in memory and
+never stored.
 
-Roadmap steps 3-9 provide: config, structured logging, HTTP server
+Roadmap steps 3-10 provide: config, structured logging, HTTP server
 with health/readiness endpoints, Postgres pool, job queue, Docker
 image, GHCR deployment pipeline, the GitHub App webhook receiver with
 installation tracking, the review engine, comment commands, plan

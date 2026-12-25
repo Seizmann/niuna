@@ -1,4 +1,13 @@
+<p align="center">
+  <img src="../assets/hero.svg" alt="RexiO Niuna — database schema" width="100%">
+</p>
+
 # Database — Supabase Postgres
+
+<p align="center">
+  <a href="https://github.com/Seizmann/niuna/actions/workflows/ci.yml"><img src="https://github.com/Seizmann/niuna/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="../LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
+</p>
 
 RexiO Niuna stores **metadata only**. User code, diffs, and review
 comment bodies are never stored, and no table has a column that could
@@ -18,12 +27,17 @@ service-role/`DATABASE_URL` connection bypasses RLS.
 | --- | --- |
 | `users` | Dashboard/admin users identified by GitHub account. |
 | `installations` | One row per GitHub App installation, with plan (`free`/`paid`), status, last known repository selection (`all`/`selected`, null when unknown), and the current usage-cycle start. |
-| `repositories` | Installed repos plus per-repo settings: active flag, on/off, language (`en`/`bn`), ignore paths, custom instructions. |
+| `repositories` | Installed repos plus per-repo settings: active flag, on/off, language (`en`/`bn`), ignore paths, custom instructions, and the opt-in autonomy toggles `auto_fix` / `auto_approve` / `auto_merge` (all default off). |
 | `usage_events` | One row per review/command delivery. Command deliveries are first claimed `pending` (not counted) under an exclusive owner-token lease (`claim_token`/`claim_expires_at`, renewed while executing, atomically takeable after expiry), then finalized `completed` by the owner only after output is posted; current-cycle usage counts completed rows by `completed_at` from `installations.cycle_started_at`. |
 | `reviews` | Per-PR review state (head/last-reviewed SHA, status, summary comment ID) for incremental re-review and dedupe. |
-| `subscriptions` | Provider-agnostic billing state per installation (provider choice is still open: Paddle vs Polar). No card data. |
+| `subscriptions` | Billing state per installation, synced from Polar webhooks. No card data. |
 | `jobs` | Postgres-backed async queue (no Redis). Payloads carry IDs only. Workers claim with `FOR UPDATE SKIP LOCKED`. |
-| `llm_models` | LLM provider/model config per tier (free/paid), priority-ordered with fallback. API keys stored only as AES-256-GCM ciphertext; master key `AUTH_ENCRYPTION_KEY` lives in server env. Managed from the admin panel (step 9); CLI bootstrap until then. |
+| `sessions` | Opaque dashboard/console sessions (hashed tokens, TOTP elevation timestamp). |
+| `user_installations` | Which GitHub installations a signed-in user can access; refreshed at login. |
+| `billing_events` | Idempotent ledger of Polar webhook events (IDs and state only, no payloads or PII). |
+| `audit_log` | Admin action audit trail (block/unblock, model changes), written in the same transaction as the action. |
+| `user_recovery_codes` | Hashed, single-use TOTP recovery codes for the console. |
+| `llm_models` | LLM provider/model config per tier (free/paid), priority-ordered with fallback. API keys stored only as AES-256-GCM ciphertext; master key `AUTH_ENCRYPTION_KEY` lives in server env. Managed from Niuna Console (step 9); CLI bootstrap also available. |
 
 Rules encoded in the schema:
 
@@ -53,7 +67,15 @@ filename order:
 20261224000004_llm_models.sql
 20261224000005_installation_repository_selection.sql
 20261224000006_usage_event_status.sql
+20261225000007_sessions_user_installations.sql
+20261225000008_billing_events.sql
+20261225000009_admin_console.sql
+20261225000010_autonomy_boundaries.sql
 ```
+
+In production, merges to `main` apply new migrations automatically
+through the Supabase GitHub integration; manual application is only
+needed for local or fresh databases.
 
 Apply to any PostgreSQL 16+ database (including the Supabase
 project's direct connection) with:

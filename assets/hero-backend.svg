@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 300" width="1200" height="300" role="img" aria-labelledby="title desc">
+  <title id="title">Niuna Backend — Go API · Review engine · Billing</title>
+  <desc id="desc">Animated banner for Niuna Backend, part of RexiO Niuna by SpritexAI.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101828"/><stop offset="0.55" stop-color="#0C1626"/><stop offset="1" stop-color="#0A1F1C"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#2E90FA" stop-opacity="0.32"/><stop offset="1" stop-color="#2E90FA" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="28" height="28" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.6" fill="#FFFFFF" opacity="0.05"/>
+    </pattern>
+    <clipPath id="clip"><rect x="0" y="0" width="1200" height="300" rx="28"/></clipPath>
+  </defs>
+  <style>
+    .wordmark { font-family: Inter,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; font-size:64px; font-weight:800; letter-spacing:-1.5px; fill:#F7F8FA; }
+    .tagline { font-family: Inter,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; font-size:26px; font-weight:500; fill:#C7D2E0; }
+    .chipText { font-family: Inter,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; font-size:16px; font-weight:600; fill:#F7F8FA; }
+    .sym { font-family: ui-monospace,Menlo,Consolas,monospace; font-weight:700; }
+    @keyframes floaty { 0%,100% { transform:translateY(0); } 50% { transform:translateY(-8px); } }
+    @keyframes fadeUp { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:translateY(0); } }
+    @keyframes drawCheck { 0% { stroke-dashoffset:170; } 25% { stroke-dashoffset:0; } 85% { stroke-dashoffset:0; } 100% { stroke-dashoffset:170; } }
+    @keyframes pulse { 0% { transform:scale(0.92); opacity:0.5; } 70% { transform:scale(1.16); opacity:0; } 100% { transform:scale(1.16); opacity:0; } }
+    .bubble { animation:floaty 5s ease-in-out infinite; transform-origin:170px 150px; }
+    .ring { animation:pulse 3.2s ease-out infinite; transform-origin:170px 150px; }
+    .check { stroke-dasharray:170; animation:drawCheck 4.5s ease-in-out infinite; }
+    .fade { animation:fadeUp 0.9s ease-out both; }
+    .fade2 { animation:fadeUp 0.9s ease-out 0.25s both; }
+    .fade3 { animation:fadeUp 0.9s ease-out 0.5s both; }
+  </style>
+  <g clip-path="url(#clip)">
+    <rect width="1200" height="300" fill="url(#bg)"/>
+    <rect width="1200" height="300" fill="url(#dots)"/>
+    <circle cx="170" cy="150" r="190" fill="url(#glow)"/>
+    <circle cx="1060" cy="40" r="170" fill="url(#glow)" opacity="0.6"/>
+    <circle class="ring" cx="170" cy="150" r="86" fill="none" stroke="#2E90FA" stroke-width="2"/>
+    <g class="bubble">
+      <path d="M105 88 h130 a26 26 0 0 1 26 26 v72 a26 26 0 0 1 -26 26 h-72 l-42 34 v-34 h-16 a26 26 0 0 1 -26 -26 v-72 a26 26 0 0 1 26 -26 z" fill="#2E90FA"/>
+      <text class="sym" x="118" y="168" font-size="44" fill="#0A1F1C">&lt;/&gt;</text>
+      <path class="check" d="M196 150 l18 18 l34 -40" fill="none" stroke="#F7F8FA" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <text class="wordmark fade" x="330" y="128">Niuna Backend</text>
+    <text class="tagline fade2" x="334" y="172">Go API · Review engine · Billing</text>
+    <g class="fade3"><rect x="334" y="200" width="53" height="36" rx="18" fill="#2E90FA" fill-opacity="0.16" stroke="#2E90FA" stroke-opacity="0.55"/><circle cx="354" cy="218" r="5" fill="#2E90FA"/><text class="chipText" x="368" y="224">Go</text><rect x="403.0" y="200" width="110" height="36" rx="18" fill="#10B981" fill-opacity="0.16" stroke="#10B981" stroke-opacity="0.55"/><circle cx="423.0" cy="218" r="5" fill="#10B981"/><text class="chipText" x="437.0" y="224">Webhooks</text><rect x="529.0" y="200" width="82" height="36" rx="18" fill="#F5A524" fill-opacity="0.16" stroke="#F5A524" stroke-opacity="0.55"/><circle cx="549.0" cy="218" r="5" fill="#F5A524"/><text class="chipText" x="563.0" y="224">Polar</text></g>
+  </g>
+</svg>
