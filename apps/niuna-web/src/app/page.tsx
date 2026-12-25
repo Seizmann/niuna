@@ -19,6 +19,7 @@ import {
   LockIcon,
   RefreshIcon,
   ShieldIcon,
+  StarIcon,
 } from "@/components/icons";
 import { JsonLd } from "@/components/json-ld";
 import { Reveal } from "@/components/reveal";
@@ -260,6 +261,13 @@ export default function HomePage() {
                   ))}
                 </ul>
                 <Link className="btn btn-primary" href="/dashboard/billing">Upgrade to Pro</Link>
+                <p className="trial-note">
+                  <StarIcon size={17} />
+                  <span>
+                    Star the repo, get 7 days of Pro free — no card required.{" "}
+                    <Link href="/dashboard/billing">Claim your trial</Link>
+                  </span>
+                </p>
               </article>
             </Reveal>
           </div>

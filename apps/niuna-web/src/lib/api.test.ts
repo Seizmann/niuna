@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   apiBaseUrl,
+  claimProTrial,
   fetchOverview,
   formatRelativeTime,
   logout,
@@ -129,6 +130,48 @@ describe("dashboard requests", () => {
     const error = await fetchOverview().catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).code).toBe("network_error");
+  });
+});
+
+describe("star trial claim", () => {
+  it("posts the claim with the CSRF header and installation id", async () => {
+    const fetchMock = stubFetch(
+      Response.json({
+        trial: {
+          claimed_at: "2026-12-25T12:00:00Z",
+          ends_at: "2027-01-01T12:00:00Z",
+          active: true,
+          days_left: 7,
+        },
+      }),
+    );
+    const result = await claimProTrial("inst-1");
+    expect(result.trial.days_left).toBe(7);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("/api/v1/billing/trial/claim?installation_id=inst-1");
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("X-Niuna-Request")).toBe("1");
+  });
+
+  it("maps the flat star_required error with its repo_url", async () => {
+    stubFetch(
+      Response.json(
+        { error: "star_required", repo_url: "https://github.com/Seizmann/niuna" },
+        { status: 403 },
+      ),
+    );
+    const error = await claimProTrial().catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).code).toBe("star_required");
+    expect((error as ApiError).isStarRequired).toBe(true);
+    expect((error as ApiError).repoUrl).toBe("https://github.com/Seizmann/niuna");
+  });
+
+  it("maps flat 409 claim conflicts", async () => {
+    stubFetch(Response.json({ error: "trial_already_claimed" }, { status: 409 }));
+    const error = await claimProTrial().catch((e: unknown) => e);
+    expect((error as ApiError).status).toBe(409);
+    expect((error as ApiError).code).toBe("trial_already_claimed");
   });
 });
 

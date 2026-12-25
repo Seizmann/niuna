@@ -91,14 +91,38 @@ export interface Subscription {
   cancel_at_period_end: boolean;
 }
 
+/** Star-for-Pro trial state ("Star Seizmann/niuna, get 7 days of Pro"). */
+export interface TrialState {
+  eligible: boolean;
+  claimed_at: string | null;
+  ends_at: string | null;
+  active: boolean;
+  days_left: number;
+}
+
 export interface BillingResponse {
   installation: Installation | null;
   installations: Installation[];
+  /** Stored plan; a trial does not change it. */
   plan: Plan | null;
+  /** Plan actually in effect (paid while a trial is active).
+   *  Absent on older backends — fall back to `plan`. */
+  effective_plan?: Plan | null;
+  /** Absent on older backends — hide the trial card then. */
+  trial?: TrialState | null;
   usage: Usage | null;
   subscription: Subscription | null;
   polar_checkout_available: boolean;
   polar_portal_available: boolean;
+}
+
+export interface ClaimTrialResponse {
+  trial: {
+    claimed_at: string;
+    ends_at: string;
+    active: true;
+    days_left: number;
+  };
 }
 
 export interface SettingsResponse {
@@ -123,12 +147,15 @@ export interface RepositoryPatch {
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
+  /** Repository to star, on a 403 `star_required` trial claim. */
+  readonly repoUrl?: string;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, repoUrl?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.repoUrl = repoUrl;
   }
 
   get isUnauthorized(): boolean {
@@ -138,6 +165,11 @@ export class ApiError extends Error {
   /** Enabling a Pro-only autonomy toggle on the free plan. */
   get isProFeatureRequired(): boolean {
     return this.status === 403 && this.code === "pro_feature_required";
+  }
+
+  /** Trial claim before the repository star is visible. */
+  get isStarRequired(): boolean {
+    return this.status === 403 && this.code === "star_required";
   }
 }
 
@@ -174,11 +206,28 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   const body: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    const error = (body as { error?: { code?: string; message?: string } } | null)?.error;
+    // Two error shapes: { error: { code, message } } (dashboard
+    // convention) and { error: "star_required", repo_url } (trial
+    // claim). Accept both.
+    const raw = (body as { error?: unknown; repo_url?: unknown } | null)?.error;
+    const repoUrl = (body as { repo_url?: unknown } | null)?.repo_url;
+    const flatMessage = (body as { message?: unknown } | null)?.message;
+    if (typeof raw === "string" && raw) {
+      throw new ApiError(
+        response.status,
+        raw,
+        typeof flatMessage === "string" && flatMessage
+          ? flatMessage
+          : `Request failed (${response.status}).`,
+        typeof repoUrl === "string" ? repoUrl : undefined,
+      );
+    }
+    const error = raw as { code?: string; message?: string } | undefined;
     throw new ApiError(
       response.status,
       error?.code ?? "request_failed",
       error?.message ?? `Request failed (${response.status}).`,
+      typeof repoUrl === "string" ? repoUrl : undefined,
     );
   }
   return body as T;
@@ -219,6 +268,19 @@ export function createPolarCheckout(
   installationId?: string | null,
 ): Promise<{ checkout_url: string }> {
   return request(`/api/v1/billing/checkout${installationQuery(installationId)}`, {
+    method: "POST",
+  });
+}
+
+/**
+ * Claim the 7-day Pro trial after starring the repository.
+ * 403 `star_required` (with repo_url) until the star is visible;
+ * 409 `trial_already_claimed` / `already_paid`.
+ */
+export function claimProTrial(
+  installationId?: string | null,
+): Promise<ClaimTrialResponse> {
+  return request(`/api/v1/billing/trial/claim${installationQuery(installationId)}`, {
     method: "POST",
   });
 }

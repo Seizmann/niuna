@@ -196,3 +196,27 @@ Can be defaults in REQUIREMENT.md, confirm later:
     Applied to website, dashboard, Niuna Console, and all READMEs;
     README footer icon replaced with the transparent lockup (the old
     avatar PNG had an opaque white background).
+
+## Decided by Sijan — star trial (2026-12-25)
+
+55. **Star for 7-day Pro trial**: starring the public
+    `Seizmann/niuna` repository grants 7 days of Pro free, no
+    card. Once per installation, ever; unstarring afterwards does
+    not revoke it. (2026-12-25)
+56. **Effective plan**: `installations.plan` stays the stored
+    billing plan; while `trial_ends_at > now()` the effective
+    plan is paid for every limit/feature (500 reviews, unlimited
+    active repositories including the DB trigger, paid model
+    tier, Pro autonomy toggles). Billing (checkout already-paid,
+    Polar manual-plan protection) reads the stored plan only, so
+    a trial user may still buy Pro. (2026-12-25)
+57. **Trial usage windows**: during the trial, usage counts in
+    `[trial_claimed_at, trial_ends_at)` against the 500 limit;
+    after expiry, monthly-cycle counting resumes but trial-window
+    usage is excluded — trial usage never eats the free
+    allowance. (2026-12-25)
+58. **Claim verification**: server-side stargazers pagination
+    (per_page=100, Link header, 50-page cap) with the
+    installation token, matched by numeric GitHub user ID,
+    cached 60 seconds per user (positive and negative).
+    (2026-12-25)

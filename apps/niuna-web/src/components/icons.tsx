@@ -98,3 +98,6 @@ export const AlertIcon = ({ size = 18 }: IconProps) => (
 export const BoltIcon = ({ size = 18 }: IconProps) => (
   <svg {...base(size)}><path d="M13 2.5 4.5 13.5H11L9.5 21.5 18.5 10H12L13 2.5Z" /></svg>
 );
+export const StarIcon = ({ size = 18 }: IconProps) => (
+  <svg {...base(size)}><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9Z" /></svg>
+);

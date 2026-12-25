@@ -51,21 +51,28 @@ func (s AdminSession) Elevated(now time.Time) bool {
 // --- wire types (exact JSON field names are the frontend contract) ---
 
 type AdminInstallation struct {
-	ID                   string     `json:"id"`
-	GitHubInstallationID int64      `json:"github_installation_id"`
-	AccountLogin         string     `json:"account_login"`
-	AccountType          string     `json:"account_type"`
-	Plan                 string     `json:"plan"`
-	Status               string     `json:"status"`
-	OwnerUserID          *string    `json:"owner_user_id"`
-	ActiveRepositories   int        `json:"active_repositories"`
-	TotalRepositories    int        `json:"total_repositories"`
-	ReviewsLast30Days    int        `json:"reviews_last_30_days"`
-	CycleStartedAt       time.Time  `json:"cycle_started_at"`
-	InstalledAt          time.Time  `json:"installed_at"`
-	UninstalledAt        *time.Time `json:"uninstalled_at"`
-	CreatedAt            time.Time  `json:"created_at"`
-	UpdatedAt            time.Time  `json:"updated_at"`
+	ID                   string `json:"id"`
+	GitHubInstallationID int64  `json:"github_installation_id"`
+	AccountLogin         string `json:"account_login"`
+	AccountType          string `json:"account_type"`
+	// Plan is the stored billing plan; EffectivePlan upgrades it
+	// to paid while a star trial is active.
+	Plan          string `json:"plan"`
+	EffectivePlan string `json:"effective_plan"`
+	Status        string `json:"status"`
+	// Star trial state (null/false when never claimed).
+	TrialClaimedAt     *time.Time `json:"trial_claimed_at"`
+	TrialEndsAt        *time.Time `json:"trial_ends_at"`
+	TrialActive        bool       `json:"trial_active"`
+	OwnerUserID        *string    `json:"owner_user_id"`
+	ActiveRepositories int        `json:"active_repositories"`
+	TotalRepositories  int        `json:"total_repositories"`
+	ReviewsLast30Days  int        `json:"reviews_last_30_days"`
+	CycleStartedAt     time.Time  `json:"cycle_started_at"`
+	InstalledAt        time.Time  `json:"installed_at"`
+	UninstalledAt      *time.Time `json:"uninstalled_at"`
+	CreatedAt          time.Time  `json:"created_at"`
+	UpdatedAt          time.Time  `json:"updated_at"`
 }
 
 type AdminRepository struct {
@@ -160,10 +167,13 @@ type AdminOverview struct {
 		Today      int `json:"today"`
 		Last30Days int `json:"last_30_days"`
 	} `json:"reviews"`
+	// Plans is the effective-plan mix (active star trials count
+	// as paid); ActiveTrials breaks the trial share out.
 	Plans struct {
 		Free int `json:"free"`
 		Paid int `json:"paid"`
 	} `json:"plans"`
+	ActiveTrials   int                 `json:"active_trials"`
 	ReviewsSeries  []ReviewsDay        `json:"reviews_series"`
 	RecentActivity []AuditEntry        `json:"recent_activity"`
 	RecentReviews  []AdminRecentReview `json:"recent_reviews"`
@@ -482,10 +492,13 @@ func (h *handler) adminInstallationDetail(w http.ResponseWriter, r *http.Request
 		h.writeInternal(w, "admin installation detail", err)
 		return
 	}
-	start, end := review.CycleWindow(detail.Installation.CycleStartedAt.UTC(), now)
+	start, end, effective, _ := review.UsageWindow(
+		detail.Installation.Plan, detail.Installation.TrialClaimedAt,
+		detail.Installation.TrialEndsAt,
+		detail.Installation.CycleStartedAt, now)
 	detail.Usage = AdminUsage{
 		Used:       detail.UsageCurrentCycle,
-		Limit:      review.ReviewLimit(detail.Installation.Plan),
+		Limit:      review.ReviewLimit(effective),
 		CycleStart: start,
 		CycleEnd:   end,
 		ResetsAt:   end,

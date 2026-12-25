@@ -266,3 +266,58 @@ func TestLimitCommentsBanglaNoModelName(t *testing.T) {
 		}
 	}
 }
+
+// TestUsageWindowTrialRules pins the star-trial counting rules:
+// trial window + paid limit while active; monthly window with
+// trial-usage exclusion afterwards.
+func TestUsageWindowTrialRules(t *testing.T) {
+	utc := time.UTC
+	anchor := time.Date(2026, 12, 1, 10, 0, 0, 0, utc)
+	claimed := time.Date(2026, 12, 25, 12, 0, 0, 0, utc)
+	ends := claimed.Add(7 * 24 * time.Hour)
+
+	// Active trial: window is the trial, effective paid, limit 500.
+	start, end, eff, exclude := UsageWindow("free", &claimed, &ends, anchor,
+		claimed.Add(24*time.Hour))
+	if !start.Equal(claimed) || !end.Equal(ends) || eff != "paid" || exclude {
+		t.Fatalf("active trial: %v..%v eff=%q exclude=%v", start, end, eff, exclude)
+	}
+	if ReviewLimit(eff) != PaidReviewLimit {
+		t.Fatalf("active trial limit = %d, want %d", ReviewLimit(eff), PaidReviewLimit)
+	}
+
+	// Expired trial, same monthly cycle: monthly window, free,
+	// trial usage excluded from the count.
+	start, end, eff, exclude = UsageWindow("free", &claimed, &ends, anchor,
+		ends.Add(time.Hour)) // 2027-01-01 13:00, cycle Dec 1 -> Jan 1? no: Jan 1 10:00 boundary passed
+	if eff != "free" || !exclude {
+		t.Fatalf("expired trial: eff=%q exclude=%v", eff, exclude)
+	}
+	if wantStart, wantEnd := CycleWindow(anchor, ends.Add(time.Hour)); !start.Equal(wantStart) || !end.Equal(wantEnd) {
+		t.Fatalf("expired trial window %v..%v, want monthly %v..%v", start, end, wantStart, wantEnd)
+	}
+	if ReviewLimit(eff) != FreeReviewLimit {
+		t.Fatalf("expired trial limit = %d, want %d", ReviewLimit(eff), FreeReviewLimit)
+	}
+
+	// No trial ever: plain monthly window, no exclusion.
+	_, _, eff, exclude = UsageWindow("free", nil, nil, anchor, claimed)
+	if eff != "free" || exclude {
+		t.Fatalf("no trial: eff=%q exclude=%v", eff, exclude)
+	}
+
+	// Stored paid (bought during/after trial): paid, monthly window,
+	// exclusion retained (only widens quota).
+	start, _, eff, exclude = UsageWindow("paid", &claimed, &ends, anchor,
+		ends.Add(24*time.Hour))
+	if eff != "paid" || !exclude || start.Equal(claimed) {
+		t.Fatalf("paid after trial: start=%v eff=%q exclude=%v", start, eff, exclude)
+	}
+	// Stored paid with trial still active: trial window still
+	// applies (same 500 limit either way).
+	start, end, eff, _ = UsageWindow("paid", &claimed, &ends, anchor,
+		claimed.Add(time.Hour))
+	if !start.Equal(claimed) || !end.Equal(ends) || eff != "paid" {
+		t.Fatalf("paid during trial: %v..%v eff=%q", start, end, eff)
+	}
+}

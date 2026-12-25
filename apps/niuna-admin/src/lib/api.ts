@@ -458,6 +458,56 @@ export function formatRelative(
   return formatDate(iso);
 }
 
+/**
+ * Star-trial badge for an installation row, e.g. "Trial · 5d left".
+ * Reads `trial_active` + `trial_ends_at` (or a nested `trial`
+ * object) when the backend provides them; undefined when absent
+ * or the trial is not running, so old payloads render unchanged.
+ */
+export function trialBadge(
+  item: Json,
+  now: Date = new Date(),
+): string | undefined {
+  const nested = asRecord(pick(item, "trial"));
+  const active =
+    bool(item, "trial_active") ?? bool(nested, "active");
+  const endsAt =
+    str(item, "trial_ends_at") ?? str(nested, "ends_at");
+  const daysLeftField =
+    num(item, "trial_days_left") ?? num(nested, "days_left");
+  if (active === undefined && endsAt === undefined && daysLeftField === undefined) {
+    return undefined;
+  }
+  let daysLeft = daysLeftField;
+  if (daysLeft === undefined && endsAt) {
+    const ms = new Date(endsAt).getTime() - now.getTime();
+    if (Number.isNaN(ms)) return undefined;
+    daysLeft = Math.ceil(ms / 86_400_000);
+  }
+  const running = active ?? (daysLeft !== undefined && daysLeft > 0);
+  if (!running) return undefined;
+  if (daysLeft === undefined) return "Trial";
+  return `Trial · ${Math.max(0, Math.ceil(daysLeft))}d left`;
+}
+
+/**
+ * Active star-trial count for the overview KPI, from whichever of
+ * the overview/billing payloads carries it; undefined hides the KPI.
+ */
+export function activeTrialsCount(
+  overview: Json,
+  billing?: Json | null,
+): number | undefined {
+  const trials = asRecord(pick(overview, "trials"));
+  return (
+    num(overview, "active_trials", "trials_active", "trial_active_installations") ??
+    num(trials, "active", "active_trials") ??
+    (billing
+      ? num(billing, "active_trials", "trials_active", "trial_active_installations")
+      : undefined)
+  );
+}
+
 export function planLabel(plan: string | undefined): string {
   return plan === "paid" || plan === "pro" ? "Pro" : "Free";
 }

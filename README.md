@@ -105,6 +105,13 @@ the plan limit.
 | Auto-fix (opt-in) | Included | Included |
 | Auto-approve + auto-merge (opt-in) | — | Included |
 
+- **Star the repo, get 7 days of Pro free — no card.** Starring
+  [Seizmann/niuna](https://github.com/Seizmann/niuna) and claiming
+  from the dashboard billing page grants one installation 7 days
+  of Pro (500 reviews, unlimited repositories, Pro autonomy
+  toggles), once per installation. Unstarring afterwards does not
+  revoke it, and trial usage never counts against the free
+  allowance after it ends.
 - The same limits apply to public and private repositories.
 - Billing is flat per account/installation — not per seat, not per repo.
 - The monthly cycle runs from the install date (free) or billing date

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -25,6 +26,10 @@ func (h *handler) resolveInstallation(w http.ResponseWriter, r *http.Request) (*
 		return nil, nil, false
 	}
 	installations = nonNilInstallations(installations)
+	now := h.now()
+	for i := range installations {
+		installations[i].EffectivePlan = installations[i].EffectivePlanAt(now)
+	}
 	if wanted := r.URL.Query().Get("installation_id"); wanted != "" {
 		for i := range installations {
 			if installations[i].ID == wanted {
@@ -42,19 +47,27 @@ func (h *handler) resolveInstallation(w http.ResponseWriter, r *http.Request) (*
 }
 
 // usagePayload is the current-cycle usage block shared by overview
-// and billing. The cycle window comes from the same anchored logic
-// limit enforcement uses (step 7a), so the dashboard reset date is
-// the date enforcement actually resets.
+// and billing. The window/limit come from the same UsageWindow logic
+// limit enforcement uses (step 7a + star trial), so the dashboard
+// reset date and limit are what enforcement actually applies: during
+// an active trial the window is the trial with the paid limit; after
+// expiry trial-window usage is excluded from the free count.
 func (h *handler) usagePayload(r *http.Request, installation *Installation) (map[string]any, error) {
-	start, end := review.CycleWindow(
-		installation.CycleStartedAt.UTC(), h.now().UTC())
-	used, err := h.store.UsageCount(r.Context(), installation.ID, start, end)
+	start, end, effective, excludeTrial := review.UsageWindow(
+		installation.Plan, installation.TrialClaimedAt,
+		installation.TrialEndsAt, installation.CycleStartedAt, h.now().UTC())
+	var excludeStart, excludeEnd *time.Time
+	if excludeTrial {
+		excludeStart, excludeEnd = installation.TrialClaimedAt, installation.TrialEndsAt
+	}
+	used, err := h.store.UsageCount(r.Context(), installation.ID, start, end,
+		excludeStart, excludeEnd)
 	if err != nil {
 		return nil, err
 	}
 	return map[string]any{
 		"used":        used,
-		"limit":       review.ReviewLimit(installation.Plan),
+		"limit":       review.ReviewLimit(effective),
 		"cycle_start": start,
 		"cycle_end":   end,
 		"resets_at":   end,
@@ -81,6 +94,8 @@ func (h *handler) overview(w http.ResponseWriter, r *http.Request) {
 			"installation":   nil,
 			"installations":  installations,
 			"plan":           nil,
+			"effective_plan": nil,
+			"trial":          nil,
 			"usage":          nil,
 			"repositories":   map[string]any{"active": 0, "limit": nil, "total": 0},
 			"recent_reviews": []RecentReview{},
@@ -105,14 +120,17 @@ func (h *handler) overview(w http.ResponseWriter, r *http.Request) {
 	if recent == nil {
 		recent = []RecentReview{}
 	}
+	now := h.now()
 	writeJSON(w, http.StatusOK, map[string]any{
-		"installation":  installation,
-		"installations": installations,
-		"plan":          installation.Plan,
-		"usage":         usage,
+		"installation":   installation,
+		"installations":  installations,
+		"plan":           installation.Plan,
+		"effective_plan": installation.EffectivePlanAt(now),
+		"trial":          installation.TrialAt(now),
+		"usage":          usage,
 		"repositories": map[string]any{
 			"active": active,
-			"limit":  repositoryLimit(installation.Plan),
+			"limit":  repositoryLimit(installation.EffectivePlanAt(now)),
 			"total":  total,
 		},
 		"recent_reviews": recent,
@@ -304,6 +322,8 @@ func (h *handler) billing(w http.ResponseWriter, r *http.Request) {
 			"installation":             nil,
 			"installations":            installations,
 			"plan":                     nil,
+			"effective_plan":           nil,
+			"trial":                    nil,
 			"usage":                    nil,
 			"subscription":             nil,
 			"polar_checkout_available": false,
@@ -321,10 +341,13 @@ func (h *handler) billing(w http.ResponseWriter, r *http.Request) {
 		h.writeInternal(w, "load subscription for billing", err)
 		return
 	}
+	now := h.now()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"installation":             installation,
 		"installations":            installations,
 		"plan":                     installation.Plan,
+		"effective_plan":           installation.EffectivePlanAt(now),
+		"trial":                    installation.TrialAt(now),
 		"usage":                    usage,
 		"subscription":             subscription,
 		"polar_checkout_available": h.billingConfigured(),
@@ -339,9 +362,14 @@ func (h *handler) settings(w http.ResponseWriter, r *http.Request) {
 		h.writeInternal(w, "list installations for settings", err)
 		return
 	}
+	installations = nonNilInstallations(installations)
+	now := h.now()
+	for i := range installations {
+		installations[i].EffectivePlan = installations[i].EffectivePlanAt(now)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":          user,
-		"installations": nonNilInstallations(installations),
+		"installations": installations,
 	})
 }
 
@@ -367,6 +395,8 @@ func (h *handler) billingCheckout(w http.ResponseWriter, r *http.Request) {
 			"install RexiO Niuna on GitHub first")
 		return
 	}
+	// Stored plan only: a star-trial user (effective paid, stored
+	// free) may still buy Pro.
 	if installation.Plan == "paid" {
 		writeError(w, http.StatusConflict, "already_paid",
 			"Pro is already active on this installation")
