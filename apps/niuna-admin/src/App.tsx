@@ -50,23 +50,22 @@ const NAV: Array<{
     label: string;
     icon: "overview" | "installations" | "users" | "models" | "billing" | "settings";
     countKey?: string;
-    hint: string;
   }>;
 }> = [
   {
     section: "Operations",
     items: [
-      { route: "overview", label: "Overview", icon: "overview", hint: "G O" },
-      { route: "installations", label: "Installations", icon: "installations", countKey: "installations", hint: "G I" },
-      { route: "users", label: "Users", icon: "users", countKey: "users", hint: "G U" },
+      { route: "overview", label: "Overview", icon: "overview" },
+      { route: "installations", label: "Installations", icon: "installations", countKey: "installations" },
+      { route: "users", label: "Users", icon: "users", countKey: "users" },
     ],
   },
   {
     section: "System",
     items: [
-      { route: "models", label: "LLM Models", icon: "models", hint: "G M" },
-      { route: "billing", label: "Billing", icon: "billing", hint: "G B" },
-      { route: "settings", label: "Settings", icon: "settings", hint: "G S" },
+      { route: "models", label: "LLM Models", icon: "models" },
+      { route: "billing", label: "Billing", icon: "billing" },
+      { route: "settings", label: "Settings", icon: "settings" },
     ],
   },
 ];
@@ -301,12 +300,9 @@ function Console() {
                   >
                     <Icon name={item.icon} size={19} />
                     {!collapsed && <span className="nav-label">{item.label}</span>}
-                    {!collapsed &&
-                      (count !== undefined ? (
-                        <span className="nav-count mono">{formatCount(count)}</span>
-                      ) : (
-                        <span className="nav-hint mono">{item.hint}</span>
-                      ))}
+                    {!collapsed && count !== undefined && (
+                      <span className="nav-count mono">{formatCount(count)}</span>
+                    )}
                   </button>
                 );
               })}
@@ -325,7 +321,7 @@ function Console() {
                   ? "—"
                   : totpEnrolled
                     ? "on"
-                    : "off — enroll in Settings"}
+                    : "off"}
               </span>
             </div>
           )}
