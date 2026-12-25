@@ -123,6 +123,44 @@ decided unless it is under "Decided by Sijan".
 46. Comment format: summary + inline comments with severity levels,
     at most 10 inline comments per review. (2026-12-24)
 
+## Decided by Sijan — autonomy boundaries (2026-12-25)
+
+These decisions supersede the comment-only scope of items 3, 5, 21,
+30, 39, and 43 where noted. The default behavior is unchanged:
+Niuna only comments unless a repository owner opts in.
+
+47. Autonomy boundaries: per-repository toggles `auto_fix`,
+    `auto_approve`, and `auto_merge` in the dashboard, **all
+    default off** and individually enabled. Comment-only remains
+    the default; this supersedes item 21 ("never approves") and
+    the no-fix/no-push part of item 3. (2026-12-25)
+48. Auto-fix: commits fixes directly to the PR branch, both
+    automatically after a review with Critical/Warning findings
+    and via the new `@rexio-niuna fix` command (superseding the
+    no-`fix`-command part of item 5). Available on Free and Pro.
+    Each fix counts as 1 review (extending item 39). (2026-12-25)
+49. Auto-approve: Pro only, and only when the latest review has no
+    Critical or Warning findings. (2026-12-25)
+50. Auto-merge: Pro only, and only when all CI checks pass, the
+    latest review has no Critical or Warning findings, and the PR
+    is approved. Branch protection is never bypassed. (2026-12-25)
+51. Autonomy safety bounds: no auto-fix on fork PRs, at most 3
+    fix attempts per PR, loop prevention (Niuna's own fix commit
+    does not retrigger auto-fix), and draft/bot-authored PRs
+    excluded from all autonomy actions. (2026-12-25)
+52. GitHub App permissions upgrade approved: Contents read →
+    read and write, plus Commit statuses read, and event
+    subscriptions `check_suite`, `status`, and
+    `pull_request_review` (extending item 30). Existing
+    installations must re-approve the new permissions; until then
+    autonomy degrades gracefully and reviews/comments keep
+    working. (2026-12-25)
+53. Dashboard per-repo settings gain the three autonomy toggles
+    (extending item 43), with Pro badge/locked state and an
+    upgrade link for approve/merge on the free plan, and a
+    confirmation dialog before enabling approve and especially
+    merge. (2026-12-25)
+
 ## Still open
 
 - Verify "RexiO Niuna" name availability on GitHub at registration.

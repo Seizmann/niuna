@@ -4,9 +4,10 @@
 
 <p align="center">
   <strong>An AI code-review bot for GitHub pull requests.</strong><br>
-  Niuna reviews every pull request automatically, posts a summary plus inline
-  comments with severity levels, and never approves or requests changes —
-  the merge decision stays with humans.
+  Niuna reviews every pull request automatically and posts a summary plus
+  inline comments with severity levels. It only comments by default;
+  per-repository opt-in toggles can let it fix, approve, or merge within
+  boundaries the owner sets.
 </p>
 
 <p align="center">
@@ -33,8 +34,20 @@
 - **Summary + inline comments** — one summary comment plus inline comments
   with severity levels (Critical, Warning, Suggestion), at most 10 inline
   comments per review so the thread stays readable.
-- **Comments only** — Niuna never approves, never requests changes, never
-  pushes commits, and never opens pull requests on its own.
+- **Comment-only by default** — Niuna never requests changes and never
+  opens pull requests on its own. Three per-repository autonomy toggles,
+  all default off and individually enabled in the dashboard, can opt a
+  repository in to more:
+  - **Auto-fix** (Free and Pro) — commits fixes directly to the PR branch
+    after a review with Critical/Warning findings, or via
+    `@rexio-niuna fix`. Each fix counts as 1 review. Never on fork, draft,
+    or bot PRs; at most 3 attempts per PR; its own fix commit cannot
+    retrigger it.
+  - **Auto-approve** (Pro only) — approves only when the latest review has
+    no Critical or Warning findings.
+  - **Auto-merge** (Pro only) — merges only when all CI checks pass, the
+    latest review has no Critical or Warning findings, and the PR is
+    approved. Branch protection is never bypassed.
 - **Sensible skipping** — draft PRs wait until they are ready, bot-authored
   PRs (Dependabot and similar) are skipped, and fork PRs are reviewed.
 - **Large PRs** get a partial review of the most important files, with the
@@ -56,13 +69,14 @@ Mention the bot in a pull request comment:
 | `@rexio-niuna review` | Run a fresh review of the pull request |
 | `@rexio-niuna explain` | Explain the change, optionally with a question after the command |
 | `@rexio-niuna summary` | Post a summary of the pull request |
+| `@rexio-niuna fix` | Commit fixes for the findings to the PR branch (auto-fix enabled for the repository) |
 
 Commands can be triggered by the **PR author and repository collaborators**
 only; everyone else is ignored silently. `review` forces a fresh full
 review, while `summary` and `explain` each keep one comment updated in
 place. An unrecognized command gets a short help reply. Every review —
-automatic, incremental, or command — counts as **1 review** against the
-plan limit.
+automatic, incremental, command, or fix — counts as **1 review** against
+the plan limit.
 
 ## 🔄 How it works
 
@@ -73,8 +87,11 @@ plan limit.
    check run reports progress without ever blocking the merge.
 3. **Push fixes.** Only what changed since the last review is re-reviewed,
    and the summary comment is updated in place.
-4. **Ask for more** with `@rexio-niuna review`, `explain`, or `summary`
-   whenever you need it.
+4. **Ask for more** with `@rexio-niuna review`, `explain`, `summary`, or
+   `fix` whenever you need it.
+5. **Optionally widen the boundaries.** In the dashboard, enable auto-fix,
+   auto-approve, or auto-merge per repository — each defaults off, and
+   enabling approve/merge asks for confirmation first.
 
 ## 💳 Plans
 
@@ -84,13 +101,15 @@ plan limit.
 | Repositories | 2 | Unlimited |
 | Reviews | 50 / month | 500 / month |
 | Model | Fast, economical model | Stronger model |
+| Auto-fix (opt-in) | Included | Included |
+| Auto-approve + auto-merge (opt-in) | — | Included |
 
 - The same limits apply to public and private repositories.
 - Billing is flat per account/installation — not per seat, not per repo.
 - The monthly cycle runs from the install date (free) or billing date
   (paid), not the calendar month.
-- Paid billing will run through the project website (planned); the payment
-  provider is still being finalized.
+- Paid billing runs through the project website via Polar (merchant of
+  record); checkout and the customer portal live in the dashboard.
 - When a limit is reached, Niuna comments on the PR and stops reviewing
   until the next cycle or an upgrade.
 
@@ -102,7 +121,8 @@ plan limit.
 
   | Permission | Access |
   | --- | --- |
-  | Contents | Read |
+  | Contents | Read and write (fix commits and merges, only where opted in) |
+  | Commit statuses | Read |
   | Issues | Read and write |
   | Pull requests | Read and write |
   | Checks | Write |
@@ -232,7 +252,39 @@ Each step lands as its own branch and pull request with human review.
   revenue, blocking, LLM models, TOTP (implemented; deploy pending)
 - [x] **10. Beta** on the maintainer's own repositories — beta in
   progress on the owner's repositories
+- [x] **10b. Autonomy boundaries** — per-repository opt-in auto-fix
+  (Free and Pro), auto-approve and auto-merge (Pro only), all default
+  off; `fix` command; dashboard toggles with Pro gating (owner GitHub
+  App permission upgrade pending, see below)
 - [ ] **11. Public launch**
+
+## 🔑 Owner setup: GitHub App permissions for autonomy
+
+Autonomy (auto-fix, auto-approve, auto-merge) needs GitHub App
+permissions beyond the original review-only set. The owner approved
+this upgrade on 2026-12-25; applying it is a manual step in the
+GitHub App settings (SpritexAI organization → RexiO Niuna):
+
+1. **Permissions**: upgrade **Contents** from read-only to **read and
+   write**, and add **Commit statuses: read-only**. (Issues read/write,
+   Pull requests read/write, Checks write, and Metadata read stay as
+   registered.)
+2. **Event subscriptions**: add `check_suite`, `status`, and
+   `pull_request_review` (the auto-merge watcher), alongside the
+   existing `pull_request`, `issue_comment`,
+   `pull_request_review_comment`, `installation`, and
+   `installation_repositories`.
+3. **Re-approval**: existing installations must re-approve the new
+   permissions on GitHub before autonomy can act on them; new
+   installations grant them at install time.
+
+Until the upgrade and re-approval happen, everything degrades
+gracefully: reviews, comments, and commands keep working as before;
+auto-fix posts one explanatory comment about the missing
+Contents-write permission and stops instead of retrying; auto-merge
+fails closed (no merge) when check or commit-status state cannot be
+read. No toggle takes effect on an installation that has not granted
+the permissions it needs.
 
 ## 🤝 Contributing
 
