@@ -270,10 +270,11 @@ func (e *Engine) runFix(ctx context.Context, payload jobPayload, rctx Context, p
 	// comment to the explanation; an unannounced automatic skip
 	// stays silent as before.
 	// The head guard keeps a stale fix job from overwriting a newer
-	// state: only the fix announced for this head may flip it.
+	// state: only a fix announced for the PR's current head counts.
+	// If the head moved since the announcement, the new head's own
+	// review flips the status comment, so this job stays silent.
 	announced := rctx.StatusState == StatusFixing &&
-		(rctx.StatusHeadSHA == "" || rctx.StatusHeadSHA == pr.HeadSHA ||
-			(payload.HeadSHA != "" && rctx.StatusHeadSHA == payload.HeadSHA))
+		(rctx.StatusHeadSHA == "" || rctx.StatusHeadSHA == pr.HeadSHA)
 	abandon := func(kind, body string) error {
 		if command {
 			return status(kind, body)
@@ -356,10 +357,15 @@ func (e *Engine) runFix(ctx context.Context, payload jobPayload, rctx Context, p
 		fixUsageKind(trigger), payload.DeliveryID)
 	if limitErr, ok := AsLimitReached(err); ok {
 		if announced {
-			_ = e.fixOutcome(ctx, rctx, pr, "limit", StatusFailed,
+			// Propagate a transient status-update failure so the
+			// job retries instead of leaving the comment stuck on
+			// "fixing" after the limit comment posts.
+			if err := e.fixOutcome(ctx, rctx, pr, "limit", StatusFailed,
 				"The review limit for this cycle has been reached, so "+
 					"the announced fix was not committed. See the limit "+
-					"comment on this pull request for the reset date.")
+					"comment on this pull request for the reset date."); err != nil {
+				return err
+			}
 		}
 		return e.postUsageLimitComment(ctx, rctx, payload, limitErr)
 	}
@@ -566,6 +572,18 @@ func shortSHA(sha string) string {
 // transient posting failure is returned so the job retries instead
 // of leaving the comment on "fixing".
 func (e *Engine) fixOutcome(ctx context.Context, rctx Context, pr githubapp.PullRequest, kind, state, detail string) error {
+	// Never overwrite a newer head's state: if another trigger has
+	// moved the status comment past this fix (different head, no
+	// longer fixing), that state is the current truth.
+	if fresh, err := e.Store.LoadContext(ctx, rctx.GitHubInstallationID,
+		rctx.GitHubRepositoryID, pr.Number); err == nil &&
+		fresh.StatusHeadSHA != "" && fresh.StatusHeadSHA != pr.HeadSHA &&
+		fresh.StatusState != StatusFixing {
+		e.logger().Info("fix outcome skipped: newer status state owns the comment",
+			"repo", rctx.RepoFullName, "pr", pr.Number,
+			"status_state", fresh.StatusState)
+		return nil
+	}
 	bn := rctx.Language == "bn"
 	var b strings.Builder
 	b.WriteString(statusMarker)

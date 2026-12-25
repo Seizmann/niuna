@@ -28,6 +28,7 @@ type Context struct {
 	Plan               string
 	InstallationStatus string
 	RepositoryID       string // uuid
+	GitHubRepositoryID int64
 	RepoFullName       string
 	RepoActive         bool
 	RepoEnabled        bool
@@ -201,7 +202,7 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 	var trialEndsAt *time.Time
 	err := s.pool.QueryRow(ctx, `
 		select i.id, i.github_installation_id, i.plan, i.trial_ends_at, i.status,
-		       r.id, r.full_name, r.is_active, r.is_enabled,
+		       r.id, r.github_repo_id, r.full_name, r.is_active, r.is_enabled,
 		       r.removed_at is not null, r.language, r.ignore_paths,
 		       r.custom_instructions,
 		       r.auto_fix, r.auto_approve, r.auto_merge
@@ -211,7 +212,8 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 		githubInstallationID, githubRepoID).Scan(
 		&c.InstallationID, &c.GitHubInstallationID, &storedPlan, &trialEndsAt,
 		&c.InstallationStatus,
-		&c.RepositoryID, &c.RepoFullName, &c.RepoActive, &c.RepoEnabled,
+		&c.RepositoryID, &c.GitHubRepositoryID, &c.RepoFullName,
+		&c.RepoActive, &c.RepoEnabled,
 		&c.RepoRemoved, &c.Language, &c.IgnorePaths, &customInstructions,
 		&c.AutoFix, &c.AutoApprove, &c.AutoMerge)
 	if errors.Is(err, pgx.ErrNoRows) {

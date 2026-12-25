@@ -507,3 +507,35 @@ func TestBannerAssetsValidSMIL(t *testing.T) {
 		}
 	}
 }
+
+// A stale auto-fix job whose announced head has moved must not
+// overwrite the newer head's status state (Niuna review, PR #34).
+func TestStaleAnnouncedFixDoesNotOverwriteNewerHead(t *testing.T) {
+	rctx := baseContext()
+	rctx.AutoFix = true
+	rctx.StatusState = StatusFixing
+	rctx.StatusHeadSHA = "1111111111111111111111111111111111111111"
+	engine, gh, store := fixSetup(t, rctx, fixResponse)
+	store.statusState = StatusReviewed
+	store.statusHeadSHA = headSHA
+	payload := fixJobPayload("d-stale")
+	payload.HeadSHA = rctx.StatusHeadSHA
+	if err := engine.runFix(context.Background(), payload, rctx,
+		autonomyPR(), "auto"); err != nil {
+		t.Fatalf("runFix stale: %v", err)
+	}
+	if len(gh.createdBodies) != 0 || len(gh.summaryBodies) != 0 ||
+		gh.refSHA != "" || len(store.usage) != 0 {
+		t.Fatalf("stale fix must stay silent: created=%v bodies=%v ref=%q usage=%v",
+			gh.createdBodies, gh.summaryBodies, gh.refSHA, store.usage)
+	}
+	// The outcome guard also refuses to overwrite a newer state
+	// directly.
+	if err := engine.fixOutcome(context.Background(), rctx, autonomyPR(),
+		"head-moved", StatusFailed, "stale outcome"); err != nil {
+		t.Fatalf("fixOutcome stale: %v", err)
+	}
+	if len(gh.summaryBodies) != 0 {
+		t.Fatalf("fixOutcome overwrote newer state: %v", gh.summaryBodies)
+	}
+}

@@ -550,8 +550,9 @@ func baseContext() Context {
 	return Context{
 		InstallationID: "inst-uuid", GitHubInstallationID: 99,
 		Plan: "free", InstallationStatus: "active",
-		RepositoryID: "repo-uuid", RepoFullName: "acme/widgets",
-		RepoActive: true, RepoEnabled: true, Language: "en",
+		RepositoryID: "repo-uuid", GitHubRepositoryID: 1234,
+		RepoFullName: "acme/widgets",
+		RepoActive:   true, RepoEnabled: true, Language: "en",
 	}
 }
 
