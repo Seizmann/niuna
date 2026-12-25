@@ -403,8 +403,9 @@ func TestIntegrationClaimUsageLimitEnforcement(t *testing.T) {
 		if _, err := pool.Exec(ctx, `
 			insert into public.usage_events
 				(installation_id, repository_id, kind, pr_number, github_delivery_id,
-				 status, completed_at)
-			values ($1, $2, 'auto_review', 7, $3, 'completed', now() - $4::interval)`,
+				 status, completed_at, created_at)
+			values ($1, $2, 'auto_review', 7, $3, 'completed',
+			        now() - $4::interval, now() - $4::interval)`,
 			installationID, repoID, delivery, completedAgo); err != nil {
 			t.Fatalf("seed completed %s: %v", delivery, err)
 		}
