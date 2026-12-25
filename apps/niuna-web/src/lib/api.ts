@@ -92,6 +92,7 @@ export interface BillingResponse {
   usage: Usage | null;
   subscription: Subscription | null;
   polar_checkout_available: boolean;
+  polar_portal_available: boolean;
 }
 
 export interface SettingsResponse {
@@ -195,6 +196,24 @@ export function patchRepository(
 
 export function fetchBilling(installationId?: string | null): Promise<BillingResponse> {
   return request(`/api/v1/dashboard/billing${installationQuery(installationId)}`);
+}
+
+/** Create a Polar checkout session; redirect the browser to checkout_url. */
+export function createPolarCheckout(
+  installationId?: string | null,
+): Promise<{ checkout_url: string }> {
+  return request(`/api/v1/billing/checkout${installationQuery(installationId)}`, {
+    method: "POST",
+  });
+}
+
+/** Open the Polar customer portal (subscription, invoices, cancel). */
+export function createPolarPortal(
+  installationId?: string | null,
+): Promise<{ portal_url: string }> {
+  return request(`/api/v1/billing/portal${installationQuery(installationId)}`, {
+    method: "POST",
+  });
 }
 
 export interface MeResponse {

@@ -8,7 +8,15 @@ import {
   useApiData,
   useDashboard,
 } from "@/components/dashboard-provider";
-import { fetchBilling, formatDate, planLabel } from "@/lib/api";
+import { useEffect, useState } from "react";
+
+import {
+  createPolarCheckout,
+  createPolarPortal,
+  fetchBilling,
+  formatDate,
+  planLabel,
+} from "@/lib/api";
 
 export function BillingClient() {
   const { selected } = useDashboard();
@@ -16,6 +24,19 @@ export function BillingClient() {
     fetchBilling,
     selected?.id ?? null,
   );
+  const [busy, setBusy] = useState<"checkout" | "portal" | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  // Polar redirects back with ?checkout=success; the plan itself
+  // flips via webhook, which can lag the redirect by a few seconds.
+  const [checkoutSuccess] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      new URLSearchParams(window.location.search).get("checkout") === "success",
+  );
+  useEffect(() => {
+    if (checkoutSuccess) reload();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (loading && !data) {
     return <LoadingPanel label="Loading billing…" />;
@@ -31,14 +52,44 @@ export function BillingClient() {
   }
   const { plan, usage, subscription } = data;
   const checkoutAvailable = data.polar_checkout_available;
+  const portalAvailable = data.polar_portal_available;
+  async function go(kind: "checkout" | "portal") {
+    setBusy(kind);
+    setActionError(null);
+    try {
+      const url =
+        kind === "checkout"
+          ? (await createPolarCheckout(selected?.id ?? null)).checkout_url
+          : (await createPolarPortal(selected?.id ?? null)).portal_url;
+      window.location.assign(url);
+    } catch (err) {
+      setBusy(null);
+      setActionError(
+        err instanceof Error ? err.message : "Billing request failed. Try again.",
+      );
+    }
+  }
 
   return (
     <>
-      {!checkoutAvailable ? (
+      {checkoutSuccess ? (
+        <p className="limit-note" style={{ marginTop: 0 }} role="status">
+          <b>Checkout complete — welcome to Pro</b>
+          {plan === "paid"
+            ? "Pro is active on this installation."
+            : "Payment received; Pro activates within a few seconds. Refresh if it has not appeared yet."}
+        </p>
+      ) : !checkoutAvailable ? (
         <p className="limit-note" style={{ marginTop: 0 }} role="note">
           <b>Polar checkout is not connected yet</b>
           Your plan and usage below are live. Upgrading opens once Polar
-          checkout launches — no charges have been made.
+          checkout is configured — no charges have been made.
+        </p>
+      ) : null}
+      {actionError ? (
+        <p className="limit-note" role="alert">
+          <b>Billing action failed</b>
+          {actionError}
         </p>
       ) : null}
       <div className="two-col">
@@ -90,18 +141,19 @@ export function BillingClient() {
               <li key={f}><span aria-hidden="true">+</span>{f}</li>
             ))}
           </ul>
-          {/* Polar checkout session lands in step 7b; the backend
-              reports polar_checkout_available until then. */}
           <button
             type="button"
             className="btn btn-primary"
-            disabled={!checkoutAvailable || plan === "paid"}
+            disabled={!checkoutAvailable || plan === "paid" || busy !== null}
+            onClick={() => go("checkout")}
           >
             {plan === "paid"
               ? "Pro is active on this installation"
-              : checkoutAvailable
-                ? "Upgrade to Pro — secure checkout by Polar"
-                : "Upgrade to Pro — checkout launching soon"}
+              : busy === "checkout"
+                ? "Opening Polar checkout…"
+                : checkoutAvailable
+                  ? "Upgrade to Pro — secure checkout by Polar"
+                  : "Upgrade to Pro — checkout launching soon"}
           </button>
         </section>
       </div>
@@ -114,7 +166,7 @@ export function BillingClient() {
             [
               "Payment method",
               subscription
-                ? `Managed by ${subscription.provider}`
+                ? "Managed by Polar in the customer portal"
                 : "No payment method on file",
             ],
             [
@@ -125,10 +177,16 @@ export function BillingClient() {
             ],
             ["Cancel subscription", "Keeps Pro until cycle end"],
           ].map(([title, detail]) => (
-            <button key={title} type="button" className="list-row" disabled={!subscription}>
+            <button
+              key={title}
+              type="button"
+              className="list-row"
+              disabled={!portalAvailable || busy !== null}
+              onClick={() => go("portal")}
+            >
               <span>
                 <b>{title}</b>
-                <small>{detail}</small>
+                <small>{busy === "portal" ? "Opening Polar portal…" : detail}</small>
               </span>
               <span className="chev" aria-hidden="true">›</span>
             </button>
@@ -140,15 +198,15 @@ export function BillingClient() {
           <p className="panel-sub">Issued by Polar as merchant of record</p>
           <p className="muted">
             {subscription
-              ? "Invoices will appear here once Polar billing is connected."
-              : "No invoices yet. They will appear here after your first Pro payment."}
+              ? "Invoices and receipts are available in the Polar customer portal (Manage subscription above)."
+              : "No invoices yet. They will be available in the Polar customer portal after your first Pro payment."}
           </p>
         </section>
       </div>
 
       <p className="billing-note">
         Prices in USD. VAT / sales tax calculated at checkout by Polar. Refunds follow the policy
-        on niuna.rexio.pro/refunds.
+        at niuna.rexio.pro/refund.
       </p>
     </>
   );
