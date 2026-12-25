@@ -601,3 +601,99 @@ func (c *Client) ListInstallationRepositories(
 	}
 	return result, nil
 }
+
+// MaxStargazerPages caps star-trial verification pagination
+// (50 pages x 100 = 5,000 stargazers scanned per claim check).
+const MaxStargazerPages = 50
+
+// HasStarred reports whether githubUserID has starred repoFullName,
+// paginating GET /repos/{owner}/{repo}/stargazers?per_page=100 via
+// the Link header with the installation token. Matching is by
+// numeric user ID, never login (logins can be renamed/reused).
+// Exceeding MaxStargazerPages without a match is a clear error, not
+// a silent "not starred": the caller must not deny a trial on an
+// incomplete scan.
+func (c *Client) HasStarred(ctx context.Context, installationID int64,
+	repoFullName string, githubUserID int64) (bool, error) {
+	if githubUserID <= 0 {
+		return false, fmt.Errorf("list stargazers: user id must be positive")
+	}
+	token, err := c.InstallationToken(ctx, installationID)
+	if err != nil {
+		return false, err
+	}
+	next := c.baseURL + repoPath(repoFullName) + "/stargazers?per_page=100"
+	for page := 1; ; page++ {
+		if page > MaxStargazerPages {
+			return false, fmt.Errorf(
+				"list stargazers: more than %d pages (%d stargazers); cannot verify star",
+				MaxStargazerPages, MaxStargazerPages*100)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, next, nil)
+		if err != nil {
+			return false, fmt.Errorf("list stargazers: build request: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Accept", "application/vnd.github+json")
+		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+		req.Header.Set("User-Agent", c.userAgent)
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			return false, fmt.Errorf("list stargazers: %w", err)
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return false, fmt.Errorf("list stargazers: read response: %w", readErr)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return false, &APIError{
+				StatusCode: resp.StatusCode,
+				Message:    githubErrorMessage(body),
+				Op:         "list stargazers",
+			}
+		}
+		var stargazers []struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal(body, &stargazers); err != nil {
+			return false, fmt.Errorf("list stargazers: parse response: %w", err)
+		}
+		for _, stargazer := range stargazers {
+			if stargazer.ID == githubUserID {
+				return true, nil
+			}
+		}
+		next = nextLink(resp.Header.Get("Link"))
+		if next == "" {
+			return false, nil
+		}
+		// Never send the installation token to a host other than
+		// the configured API base, whatever the Link header says.
+		base, baseErr := url.Parse(c.baseURL)
+		target, targetErr := url.Parse(next)
+		if baseErr != nil || targetErr != nil || target.Host != base.Host {
+			return false, fmt.Errorf("list stargazers: unexpected pagination URL")
+		}
+	}
+}
+
+// nextLink extracts the rel="next" URL from a GitHub Link header.
+func nextLink(header string) string {
+	for _, part := range strings.Split(header, ",") {
+		segments := strings.Split(part, ";")
+		if len(segments) < 2 {
+			continue
+		}
+		isNext := false
+		for _, segment := range segments[1:] {
+			if strings.TrimSpace(segment) == `rel="next"` {
+				isNext = true
+			}
+		}
+		if isNext {
+			return strings.Trim(strings.TrimSpace(segments[0]), "<>")
+		}
+	}
+	return ""
+}

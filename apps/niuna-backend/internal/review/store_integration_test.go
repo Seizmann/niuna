@@ -478,3 +478,115 @@ func TestIntegrationClaimUsageLimitEnforcement(t *testing.T) {
 		t.Fatalf("own claim takeover token = %q", claim.Token)
 	}
 }
+
+// TestIntegrationClaimUsageStarTrial verifies trial admission rules
+// against real PostgreSQL: pre-trial free usage does not consume
+// trial quota, the trial window caps at the paid limit, expired
+// trial usage never eats the free allowance, and LoadContext reports
+// the effective plan.
+func TestIntegrationClaimUsageStarTrial(t *testing.T) {
+	url := os.Getenv("TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("TEST_DATABASE_URL not set; skipping integration test")
+	}
+	ctx := context.Background()
+	pool, err := db.Connect(ctx, url, 4)
+	if err != nil {
+		t.Fatalf("connect test database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	store := NewDBStore(pool.Pool)
+	unique := time.Now().UnixNano()
+
+	seed := func(suffix, cycleAgo, trialClaimedAgo, trialEndsIn string) (
+		installationID, repoID string, githubInstID, githubRepoID int64) {
+		t.Helper()
+		githubInstID = (unique % 1_000_000_000) + int64(len(suffix))*7
+		githubRepoID = githubInstID*10 + 3
+		t.Cleanup(func() {
+			_, _ = pool.Exec(context.Background(),
+				`delete from public.installations where github_installation_id = $1`,
+				githubInstID)
+		})
+		if err := pool.QueryRow(ctx, `
+			insert into public.installations
+				(github_installation_id, account_github_id, account_login,
+				 account_type, plan, cycle_started_at,
+				 trial_claimed_at, trial_ends_at)
+			values ($1, $2, 'acme', 'organization', 'free',
+			        now() - $3::interval,
+			        case when $4 = '' then null
+			             else now() - $4::interval end,
+			        case when $4 = '' then null
+			             else now() - $4::interval + $5::interval end)
+			returning id`,
+			githubInstID, githubInstID+1, cycleAgo,
+			trialClaimedAgo, trialEndsIn).Scan(&installationID); err != nil {
+			t.Fatalf("seed installation %s: %v", suffix, err)
+		}
+		if err := pool.QueryRow(ctx, `
+			insert into public.repositories
+				(installation_id, github_repo_id, full_name, is_active, language)
+			values ($1, $2, 'acme/trial', true, 'en')
+			returning id`, installationID, githubRepoID).Scan(&repoID); err != nil {
+			t.Fatalf("seed repository %s: %v", suffix, err)
+		}
+		return installationID, repoID, githubInstID, githubRepoID
+	}
+	seedUsage := func(installationID, repoID, prefix string, n int, ago string) {
+		t.Helper()
+		for i := 0; i < n; i++ {
+			if _, err := pool.Exec(ctx, `
+				insert into public.usage_events
+					(installation_id, repository_id, kind, pr_number,
+					 github_delivery_id, status, completed_at, created_at)
+				values ($1, $2, 'auto_review', 7, $3, 'completed',
+				        now() - $4::interval, now() - $4::interval)`,
+				installationID, repoID,
+				fmt.Sprintf("%s-%d-%d", prefix, unique, i), ago); err != nil {
+				t.Fatalf("seed usage %s: %v", prefix, err)
+			}
+		}
+	}
+
+	// Active trial claimed just now; free allowance already exhausted
+	// before the claim (50 in the current cycle, created pre-trial).
+	instID, repoID, ghInst, ghRepo := seed("active", "1 day", "1 minute", "7 days")
+	seedUsage(instID, repoID, "trial-pre", FreeReviewLimit, "2 hours")
+	rctx, err := store.LoadContext(ctx, ghInst, ghRepo, 7)
+	if err != nil {
+		t.Fatalf("load context: %v", err)
+	}
+	if rctx.Plan != "paid" {
+		t.Fatalf("effective plan during trial = %q, want paid", rctx.Plan)
+	}
+	if _, err := store.ClaimUsage(ctx, rctx, 7, "auto_review",
+		fmt.Sprintf("trial-first-%d", unique)); err != nil {
+		t.Fatalf("claim during trial after free exhaustion: %v", err)
+	}
+	// Fill the trial window to the paid limit: next claim refused
+	// as paid/500.
+	seedUsage(instID, repoID, "trial-in", PaidReviewLimit, "30 seconds")
+	_, err = store.ClaimUsage(ctx, rctx, 7, "auto_review",
+		fmt.Sprintf("trial-over-%d", unique))
+	limitErr, ok := AsLimitReached(err)
+	if !ok || limitErr.Plan != "paid" || limitErr.Limit != PaidReviewLimit {
+		t.Fatalf("trial limit error = %v, want paid/%d", err, PaidReviewLimit)
+	}
+
+	// Expired trial inside the current free cycle: 60 trial-window
+	// rows must not eat the 50 free allowance.
+	instID2, repoID2, ghInst2, ghRepo2 := seed("expired", "10 days", "8 days", "7 days")
+	seedUsage(instID2, repoID2, "trial-expired", 60, "5 days")
+	rctx2, err := store.LoadContext(ctx, ghInst2, ghRepo2, 7)
+	if err != nil {
+		t.Fatalf("load context expired: %v", err)
+	}
+	if rctx2.Plan != "free" {
+		t.Fatalf("effective plan after trial = %q, want free", rctx2.Plan)
+	}
+	if _, err := store.ClaimUsage(ctx, rctx2, 7, "auto_review",
+		fmt.Sprintf("trial-after-%d", unique)); err != nil {
+		t.Fatalf("claim after trial with trial usage excluded: %v", err)
+	}
+}

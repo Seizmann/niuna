@@ -10,12 +10,14 @@ import (
 
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/githubapp"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/jobs"
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/plan"
 )
 
 // Plan review limits per monthly cycle (REQUIREMENT.md section 2
 // DECISION). Every auto review, incremental re-review, and command
-// counts as 1. Billing that flips an installation to paid is step 7b;
-// enforcement reads installations.plan as stored today.
+// counts as 1. Enforcement reads the effective plan: the stored
+// billing plan, upgraded to paid while a star trial is active
+// (internal/plan).
 const (
 	FreeReviewLimit = 50
 	PaidReviewLimit = 500
@@ -31,6 +33,30 @@ func ReviewLimit(plan string) int {
 		return PaidReviewLimit
 	}
 	return FreeReviewLimit
+}
+
+// UsageWindow resolves the counting window, limit, and effective
+// plan for one installation at now, shared by limit enforcement
+// (ClaimUsage) and the dashboard usage display so both always agree.
+//
+// Star-trial rules (owner decision 2026-12-25):
+//   - While the trial is active, the window is the trial itself,
+//     [trial_claimed_at, trial_ends_at), with the paid limit (500).
+//     Usage before the claim does not consume trial quota.
+//   - Otherwise the window is the monthly anchored cycle, but usage
+//     created inside [trial_claimed_at, trial_ends_at) is excluded
+//     (excludeTrial=true): trial usage never eats the free allowance,
+//     including in the cycle the trial started in and after expiry.
+//     A stored-paid installation that once trialled keeps the same
+//     exclusion; it only ever widens quota, never narrows it.
+func UsageWindow(stored string, trialClaimedAt, trialEndsAt *time.Time,
+	cycleAnchor, now time.Time) (start, end time.Time, effective string, excludeTrial bool) {
+	effective = plan.Effective(stored, trialEndsAt, now)
+	if trialClaimedAt != nil && plan.TrialActive(trialEndsAt, now) {
+		return trialClaimedAt.UTC(), trialEndsAt.UTC(), effective, false
+	}
+	start, end = CycleWindow(cycleAnchor.UTC(), now.UTC())
+	return start, end, effective, trialClaimedAt != nil && trialEndsAt != nil
 }
 
 // LimitReachedError means the installation has exhausted its review

@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/plan"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/review"
 )
 
@@ -82,12 +83,18 @@ func (s *AdminDBStore) Overview(ctx context.Context, now time.Time) (AdminOvervi
 		       count(*) filter (where status = 'blocked'),
 		       count(*) filter (where status = 'suspended'),
 		       count(*) filter (where status = 'uninstalled'),
-		       count(*) filter (where status <> 'uninstalled' and plan = 'free'),
-		       count(*) filter (where status <> 'uninstalled' and plan = 'paid')
-		from public.installations`).Scan(
+		       count(*) filter (where status <> 'uninstalled'
+		         and plan = 'free'
+		         and (trial_ends_at is null or trial_ends_at <= $1)),
+		       count(*) filter (where status <> 'uninstalled'
+		         and (plan = 'paid' or trial_ends_at > $1)),
+		       count(*) filter (where status <> 'uninstalled'
+		         and trial_ends_at > $1)
+		from public.installations`, now).Scan(
 		&o.Installations.Total, &o.Installations.Active,
 		&o.Installations.Blocked, &o.Installations.Suspended,
-		&o.Installations.Uninstalled, &o.Plans.Free, &o.Plans.Paid)
+		&o.Installations.Uninstalled, &o.Plans.Free, &o.Plans.Paid,
+		&o.ActiveTrials)
 	if err != nil {
 		return o, fmt.Errorf("overview installations: %w", err)
 	}
@@ -233,6 +240,7 @@ func escapeLike(term string) string {
 const adminInstallationColumns = `
 	i.id, i.github_installation_id, i.account_login, i.account_type,
 	i.plan, i.status, i.owner_user_id,
+	i.trial_claimed_at, i.trial_ends_at,
 	(select count(*) from public.repositories r
 	 where r.installation_id = i.id and r.is_active
 	   and r.removed_at is null),
@@ -248,10 +256,16 @@ func scanAdminInstallation(row pgx.Row) (AdminInstallation, error) {
 	var inst AdminInstallation
 	err := row.Scan(&inst.ID, &inst.GitHubInstallationID,
 		&inst.AccountLogin, &inst.AccountType, &inst.Plan, &inst.Status,
-		&inst.OwnerUserID, &inst.ActiveRepositories,
+		&inst.OwnerUserID, &inst.TrialClaimedAt, &inst.TrialEndsAt,
+		&inst.ActiveRepositories,
 		&inst.TotalRepositories, &inst.ReviewsLast30Days,
 		&inst.CycleStartedAt, &inst.InstalledAt, &inst.UninstalledAt,
 		&inst.CreatedAt, &inst.UpdatedAt)
+	if err == nil {
+		now := time.Now()
+		inst.EffectivePlan = plan.Effective(inst.Plan, inst.TrialEndsAt, now)
+		inst.TrialActive = plan.TrialActive(inst.TrialEndsAt, now)
+	}
 	return inst, err
 }
 
@@ -274,8 +288,12 @@ func (s *AdminDBStore) ListInstallations(ctx context.Context, f AdminListFilter)
 			  or i.github_installation_id::text = $%d)`,
 			len(args)-1, len(args))
 	}
-	if f.Plan != "" {
-		add("i.plan = $%d", f.Plan)
+	if f.Plan == "paid" {
+		// Effective plan: stored paid or an active star trial.
+		where = append(where, "(i.plan = 'paid' or i.trial_ends_at > now())")
+	} else if f.Plan == "free" {
+		where = append(where,
+			"(i.plan = 'free' and (i.trial_ends_at is null or i.trial_ends_at <= now()))")
 	}
 	if f.Status != "" {
 		add("i.status = $%d", f.Status)
@@ -352,15 +370,25 @@ func (s *AdminDBStore) InstallationDetail(ctx context.Context, id string, now ti
 		return detail, fmt.Errorf("list admin repositories: %w", err)
 	}
 
-	start, end := review.CycleWindow(inst.CycleStartedAt.UTC(), now)
+	start, end, _, excludeTrial := review.UsageWindow(
+		inst.Plan, inst.TrialClaimedAt, inst.TrialEndsAt,
+		inst.CycleStartedAt, now)
+	var excludeStart, excludeEnd *time.Time
+	if excludeTrial {
+		excludeStart, excludeEnd = inst.TrialClaimedAt, inst.TrialEndsAt
+	}
 	if err := s.pool.QueryRow(ctx, `
 		select count(*) filter (where completed_at >= $2
-		                          and completed_at < $3),
+		                          and completed_at < $3
+		                          and ($5::timestamptz is null
+		                               or created_at < $5
+		                               or created_at >= $6)),
 		       count(*) filter (where completed_at >= $4),
 		       count(*)
 		from public.usage_events
 		where installation_id = $1 and status = 'completed'`,
-		id, start, end, now.AddDate(0, 0, -30)).Scan(
+		id, start, end, now.AddDate(0, 0, -30),
+		excludeStart, excludeEnd).Scan(
 		&detail.UsageCurrentCycle, &detail.UsageLast30Days,
 		&detail.UsageTotal); err != nil {
 		return detail, fmt.Errorf("count admin installation usage: %w", err)

@@ -246,3 +246,51 @@ func TestCommandCommentAndPermissionEndpoints(t *testing.T) {
 		t.Fatalf("non-collaborator permission=%q err=%v, want none/nil", permission, err)
 	}
 }
+
+func TestHasStarredPagination(t *testing.T) {
+	var serverURL string
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/repos/Seizmann/niuna/stargazers": func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("per_page") != "100" {
+				t.Errorf("per_page = %q, want 100", r.URL.Query().Get("per_page"))
+			}
+			if r.URL.Query().Get("page") == "2" {
+				_, _ = w.Write([]byte(`[{"id":1001,"login":"octo"}]`))
+				return
+			}
+			// Page 1: no match, Link header points at page 2.
+			w.Header().Set("Link",
+				`<`+serverURL+`/repos/Seizmann/niuna/stargazers?per_page=100&page=2>; rel="next", `+
+					`<`+serverURL+`/repos/Seizmann/niuna/stargazers?per_page=100&page=2>; rel="last"`)
+			_, _ = w.Write([]byte(`[{"id":7,"login":"someone"},{"id":8,"login":"else"}]`))
+		},
+	})
+	serverURL = client.baseURL
+	starred, err := client.HasStarred(context.Background(), 99, "Seizmann/niuna", 1001)
+	if err != nil || !starred {
+		t.Fatalf("match on page 2: starred=%v err=%v", starred, err)
+	}
+	starred, err = client.HasStarred(context.Background(), 99, "Seizmann/niuna", 4242)
+	if err != nil || starred {
+		t.Fatalf("no match: starred=%v err=%v", starred, err)
+	}
+}
+
+func TestHasStarredPageCap(t *testing.T) {
+	var serverURL string
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/repos/Seizmann/niuna/stargazers": func(w http.ResponseWriter, r *http.Request) {
+			page := 1
+			fmt.Sscanf(r.URL.Query().Get("page"), "%d", &page)
+			w.Header().Set("Link", fmt.Sprintf(
+				`<%s/repos/Seizmann/niuna/stargazers?per_page=100&page=%d>; rel="next"`,
+				serverURL, page+1))
+			_, _ = w.Write([]byte(`[{"id":7}]`))
+		},
+	})
+	serverURL = client.baseURL
+	_, err := client.HasStarred(context.Background(), 99, "Seizmann/niuna", 1001)
+	if err == nil || !strings.Contains(err.Error(), "cannot verify star") {
+		t.Fatalf("page cap error = %v", err)
+	}
+}

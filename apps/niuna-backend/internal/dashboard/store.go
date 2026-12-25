@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/plan"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/review"
 )
 
@@ -152,7 +153,7 @@ func (s *DBStore) ListUserInstallations(ctx context.Context, userID string) ([]I
 	rows, err := s.pool.Query(ctx, `
 		select i.id, i.github_installation_id, i.account_login,
 		       i.account_type, i.plan, i.status, ui.role,
-		       i.cycle_started_at,
+		       i.cycle_started_at, i.trial_claimed_at, i.trial_ends_at,
 		       (select count(*) from public.repositories r
 		        where r.installation_id = i.id
 		          and r.is_active and r.removed_at is null)
@@ -171,6 +172,7 @@ func (s *DBStore) ListUserInstallations(ctx context.Context, userID string) ([]I
 		if err := rows.Scan(&inst.ID, &inst.GitHubInstallationID,
 			&inst.AccountLogin, &inst.AccountType, &inst.Plan,
 			&inst.Status, &inst.Role, &inst.CycleStartedAt,
+			&inst.TrialClaimedAt, &inst.TrialEndsAt,
 			&inst.ActiveRepositories); err != nil {
 			return nil, fmt.Errorf("scan user installation: %w", err)
 		}
@@ -182,20 +184,48 @@ func (s *DBStore) ListUserInstallations(ctx context.Context, userID string) ([]I
 	return installations, nil
 }
 
-func (s *DBStore) UsageCount(ctx context.Context, installationID string, start, end time.Time) (int, error) {
+func (s *DBStore) UsageCount(ctx context.Context, installationID string,
+	start, end time.Time, excludeStart, excludeEnd *time.Time) (int, error) {
 	var used int
 	// Completed usage only: pending claims are reservations, not
-	// counted reviews (step 7a semantics).
+	// counted reviews (step 7a semantics). Rows created inside the
+	// star-trial window are excluded when excludeStart/excludeEnd
+	// are set, matching ClaimUsage: trial usage never eats the
+	// free allowance.
 	err := s.pool.QueryRow(ctx, `
 		select count(*) from public.usage_events
 		where installation_id = $1
 		  and status = 'completed'
-		  and completed_at >= $2 and completed_at < $3`,
-		installationID, start, end).Scan(&used)
+		  and completed_at >= $2 and completed_at < $3
+		  and ($4::timestamptz is null
+		       or created_at < $4 or created_at >= $5)`,
+		installationID, start, end, excludeStart, excludeEnd).Scan(&used)
 	if err != nil {
 		return 0, fmt.Errorf("count cycle usage: %w", err)
 	}
 	return used, nil
+}
+
+// ClaimTrial atomically claims the one-time star trial. The
+// conditional update is the race guard: concurrent claims, a claim
+// racing a Polar purchase, and repeat claims all update zero rows.
+func (s *DBStore) ClaimTrial(ctx context.Context, installationID string) (
+	claimedAt, endsAt time.Time, claimed bool, err error) {
+	err = s.pool.QueryRow(ctx, `
+		update public.installations
+		set trial_claimed_at = now(),
+		    trial_ends_at = now() + interval '7 days'
+		where id = $1 and trial_claimed_at is null and plan = 'free'
+		returning trial_claimed_at, trial_ends_at`,
+		installationID).Scan(&claimedAt, &endsAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return time.Time{}, time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, time.Time{}, false,
+			fmt.Errorf("claim star trial: %w", err)
+	}
+	return claimedAt, endsAt, true, nil
 }
 
 func (s *DBStore) RepositoryCounts(ctx context.Context, installationID string) (int, int, error) {
@@ -290,21 +320,26 @@ func (s *DBStore) PatchRepository(ctx context.Context, userID, repositoryID stri
 	// lock discipline as usage claiming) so concurrent activations
 	// cannot race past the free limit. The schema trigger is the
 	// backstop.
-	var installationID, plan string
+	var installationID, storedPlan string
+	var trialEndsAt *time.Time
 	err = tx.QueryRow(ctx, `
-		select i.id, i.plan
+		select i.id, i.plan, i.trial_ends_at
 		from public.repositories r
 		join public.installations i on i.id = r.installation_id
 		join public.user_installations ui
 		  on ui.installation_id = i.id and ui.user_id = $1
 		where r.id = $2 and r.removed_at is null
-		for update of i`, userID, repositoryID).Scan(&installationID, &plan)
+		for update of i`, userID, repositoryID).Scan(
+		&installationID, &storedPlan, &trialEndsAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Repository{}, ErrNotFound
 	}
 	if err != nil {
 		return Repository{}, fmt.Errorf("load repository for patch: %w", err)
 	}
+	// Active-slot and Pro-toggle gates read the effective plan: an
+	// active star trial is Pro. The audit row below records it too.
+	effectivePlan := plan.Effective(storedPlan, trialEndsAt, time.Now())
 
 	current, err := scanRepository(tx.QueryRow(ctx, `
 		select `+repositoryColumns+`
@@ -315,7 +350,7 @@ func (s *DBStore) PatchRepository(ctx context.Context, userID, repositoryID stri
 	}
 
 	if patch.Active != nil && *patch.Active && !current.Active &&
-		plan != "paid" {
+		effectivePlan != "paid" {
 		var activeOthers int
 		if err := tx.QueryRow(ctx, `
 			select count(*) from public.repositories
@@ -332,7 +367,7 @@ func (s *DBStore) PatchRepository(ctx context.Context, userID, repositoryID stri
 	// Pro gating: enabling auto-approve or auto-merge on the free
 	// plan is rejected; disabling (or re-sending an already-enabled
 	// value after a downgrade) is always allowed.
-	if plan != "paid" &&
+	if effectivePlan != "paid" &&
 		((patch.AutoApprove != nil && *patch.AutoApprove && !current.AutoApprove) ||
 			(patch.AutoMerge != nil && *patch.AutoMerge && !current.AutoMerge)) {
 		return Repository{}, ErrProFeatureRequired
@@ -384,7 +419,7 @@ func (s *DBStore) PatchRepository(ctx context.Context, userID, repositoryID stri
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23514" {
 			// The free-plan trigger fired despite the count check
-			// (plan changed concurrently): same client outcome.
+			// (plan/trial changed concurrently): same outcome.
 			return Repository{}, ErrActiveRepoLimit
 		}
 		return Repository{}, fmt.Errorf("update repository settings: %w", err)
@@ -403,7 +438,7 @@ func (s *DBStore) PatchRepository(ctx context.Context, userID, repositoryID stri
 			          'auto_merge', $5::boolean,
 			          'plan', $6::text))`,
 			userID, repositoryID, updated.AutoFix, updated.AutoApprove,
-			updated.AutoMerge, plan); err != nil {
+			updated.AutoMerge, effectivePlan); err != nil {
 			return Repository{}, fmt.Errorf("audit autonomy settings: %w", err)
 		}
 	}

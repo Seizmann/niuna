@@ -11,6 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/plan"
 )
 
 // Context is the database view one review job needs: installation plan
@@ -19,16 +21,20 @@ import (
 type Context struct {
 	InstallationID       string // uuid
 	GitHubInstallationID int64
-	Plan                 string
-	InstallationStatus   string
-	RepositoryID         string // uuid
-	RepoFullName         string
-	RepoActive           bool
-	RepoEnabled          bool
-	RepoRemoved          bool
-	Language             string
-	IgnorePaths          []string
-	CustomInstructions   string
+	// Plan is the effective plan (internal/plan): "paid" while a
+	// star trial is active even when the stored billing plan is
+	// free. Model tier, Pro autonomy gates, the repository-limit
+	// comment, and the plan shown in comment footers all read it.
+	Plan               string
+	InstallationStatus string
+	RepositoryID       string // uuid
+	RepoFullName       string
+	RepoActive         bool
+	RepoEnabled        bool
+	RepoRemoved        bool
+	Language           string
+	IgnorePaths        []string
+	CustomInstructions string
 	// Autonomy boundaries (2026-12-25): per-repository opt-in
 	// toggles, all default false. AutoApprove/AutoMerge additionally
 	// require Plan == "paid" at action time.
@@ -170,8 +176,10 @@ func NewDBStore(pool *pgxpool.Pool) *DBStore { return &DBStore{pool: pool} }
 func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubRepoID int64, prNumber int) (Context, error) {
 	var c Context
 	var customInstructions *string
+	var storedPlan string
+	var trialEndsAt *time.Time
 	err := s.pool.QueryRow(ctx, `
-		select i.id, i.github_installation_id, i.plan, i.status,
+		select i.id, i.github_installation_id, i.plan, i.trial_ends_at, i.status,
 		       r.id, r.full_name, r.is_active, r.is_enabled,
 		       r.removed_at is not null, r.language, r.ignore_paths,
 		       r.custom_instructions,
@@ -180,7 +188,8 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 		join public.repositories r on r.installation_id = i.id
 		where i.github_installation_id = $1 and r.github_repo_id = $2`,
 		githubInstallationID, githubRepoID).Scan(
-		&c.InstallationID, &c.GitHubInstallationID, &c.Plan, &c.InstallationStatus,
+		&c.InstallationID, &c.GitHubInstallationID, &storedPlan, &trialEndsAt,
+		&c.InstallationStatus,
 		&c.RepositoryID, &c.RepoFullName, &c.RepoActive, &c.RepoEnabled,
 		&c.RepoRemoved, &c.Language, &c.IgnorePaths, &customInstructions,
 		&c.AutoFix, &c.AutoApprove, &c.AutoMerge)
@@ -190,6 +199,7 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 	if err != nil {
 		return Context{}, fmt.Errorf("load review context: %w", err)
 	}
+	c.Plan = plan.Effective(storedPlan, trialEndsAt, time.Now())
 	if customInstructions != nil {
 		c.CustomInstructions = *customInstructions
 	}
@@ -422,20 +432,26 @@ func (s *DBStore) ClaimUsage(ctx context.Context, c Context, prNumber int, usage
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var plan string
+	var storedPlan string
 	var cycleAnchor time.Time
+	var trialClaimedAt, trialEndsAt *time.Time
 	if err := tx.QueryRow(ctx, `
-		select plan, cycle_started_at
+		select plan, cycle_started_at, trial_claimed_at, trial_ends_at
 		from public.installations
-		where id = $1 for update`, c.InstallationID).Scan(&plan, &cycleAnchor); err != nil {
+		where id = $1 for update`, c.InstallationID).Scan(
+		&storedPlan, &cycleAnchor, &trialClaimedAt, &trialEndsAt); err != nil {
 		return UsageClaim{}, fmt.Errorf("lock installation for claim: %w", err)
 	}
 	// cycle_started_at stores the install/billing anchor; the current
 	// cycle window is derived from it so month-end anchoring survives
 	// short months (Jan 31 -> Feb 28 -> Mar 31). The anchor itself is
-	// only rewritten on reinstall or by billing (step 7b).
-	cycleStart, cycleEnd := CycleWindow(cycleAnchor.UTC(), time.Now().UTC())
-	limit := ReviewLimit(plan)
+	// only rewritten on reinstall or by billing (step 7b). UsageWindow
+	// applies the star-trial rules on top: trial window + paid limit
+	// while the trial runs, trial usage excluded from the free count
+	// afterwards (see limits.go).
+	cycleStart, cycleEnd, effectivePlan, excludeTrial := UsageWindow(
+		storedPlan, trialClaimedAt, trialEndsAt, cycleAnchor, time.Now().UTC())
+	limit := ReviewLimit(effectivePlan)
 
 	var ownStatus string
 	var ownLive bool
@@ -454,19 +470,33 @@ func (s *DBStore) ClaimUsage(ctx context.Context, c Context, prNumber int, usage
 	ownPending := err == nil && ownStatus == UsagePending
 
 	if !ownPending {
+		// Completed usage in the window plus live pending claims
+		// (reservations). When excludeTrial is set, rows created
+		// inside the trial window never count (trial usage must not
+		// eat the free allowance); created_at is the claim time, so
+		// a review claimed during the trial and completed after
+		// expiry is still trial usage. $4/$5 are null when there is
+		// no trial to exclude, which disables the exclusion.
+		var excludeStart, excludeEnd *time.Time
+		if excludeTrial {
+			excludeStart, excludeEnd = trialClaimedAt, trialEndsAt
+		}
 		var used int
 		if err := tx.QueryRow(ctx, `
 			select count(*) from public.usage_events
 			where installation_id = $1
 			  and ((status = 'completed'
 			        and completed_at >= $2 and completed_at < $3)
-			       or (status = 'pending' and claim_expires_at > now()))`,
-			c.InstallationID, cycleStart, cycleEnd).Scan(&used); err != nil {
+			       or (status = 'pending' and claim_expires_at > now()))
+			  and ($4::timestamptz is null
+			       or created_at < $4 or created_at >= $5)`,
+			c.InstallationID, cycleStart, cycleEnd,
+			excludeStart, excludeEnd).Scan(&used); err != nil {
 			return UsageClaim{}, fmt.Errorf("count cycle usage: %w", err)
 		}
 		if used >= limit {
 			return UsageClaim{}, &LimitReachedError{
-				Plan: plan, Limit: limit,
+				Plan: effectivePlan, Limit: limit,
 				CycleStart: cycleStart, CycleEnd: cycleEnd,
 			}
 		}

@@ -201,6 +201,16 @@ func run() error {
 	} else {
 		polarWebhook = billing.NewWebhookHandler(cfg.PolarWebhookSecret, nil, logger)
 	}
+	// Star-trial verification reuses the GitHub App client
+	// (installation token + stargazers pagination). Unconfigured
+	// GitHub App: the claim route answers 503.
+	var starCheck func(ctx context.Context, githubInstallationID, githubUserID int64) (bool, error)
+	if ghClient != nil {
+		starCheck = func(ctx context.Context, githubInstallationID, githubUserID int64) (bool, error) {
+			return ghClient.HasStarred(ctx, githubInstallationID,
+				dashboard.TrialRepoFullName, githubUserID)
+		}
+	}
 	dashboardAPI := dashboard.New(dashboard.Options{
 		Store:          dashboardStore,
 		GitHub:         oauthClient,
@@ -214,6 +224,7 @@ func run() error {
 			strings.HasPrefix(cfg.APIBaseURL, "https://"),
 		AllowedOrigins: allowedOrigins,
 		Billing:        polarBilling{client: polarClient, webBaseURL: cfg.WebBaseURL},
+		StarCheck:      starCheck,
 		AdminStore:     adminStore,
 		SecretBox:      secretBox,
 		Logger:         logger,

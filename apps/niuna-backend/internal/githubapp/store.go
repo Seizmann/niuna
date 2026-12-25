@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/jobs"
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/plan"
 )
 
 // DBStore persists installation tracking and enqueues webhook jobs.
@@ -54,14 +55,23 @@ func NewDBStoreWithReconciler(
 var errUnknownInstallation = errors.New("unknown installation")
 
 type installationRow struct {
-	id                          string
+	id string
+	// plan is the stored billing plan; trialEndsAt upgrades the
+	// effective plan to paid while the star trial runs.
 	plan                        string
+	trialEndsAt                 *time.Time
 	status                      string
 	repositorySelection         string
 	previousRepositorySelection string
 	previousStatus              string
 	previousUpdatedAt           time.Time
 	existed                     bool
+}
+
+// effectivePlan is the plan activation/promotion/limit-comment
+// decisions must use: paid while a star trial is active.
+func (inst installationRow) effectivePlan() string {
+	return plan.Effective(inst.plan, inst.trialEndsAt, time.Now())
 }
 
 // reconciliationExpectation is the stored installation state observed
@@ -629,7 +639,7 @@ func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult
 			ignored = "repository_removed"
 		case !isEnabled:
 			ignored = "repository_disabled"
-		case !isActive && inst.plan != "paid" &&
+		case !isActive && inst.effectivePlan() != "paid" &&
 			jobType != jobs.TypeAutonomyMerge:
 			// Beyond the free plan's active repositories: explain
 			// the limit on the PR (once) instead of reviewing.
@@ -637,7 +647,7 @@ func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult
 			// inactive repository simply cannot auto-merge.
 			jobType = jobs.TypeLimitComment
 		case !isActive:
-			// Paid installations never reach this branch for an
+			// Paid (or trial-active) installations never reach this branch for an
 			// enabled, non-removed repository: upsertRepositories
 			// above promotes it (unlimited capacity). This is a
 			// defensive fallback only.
@@ -698,12 +708,12 @@ func upsertInstallation(ctx context.Context, tx pgx.Tx, ref InstallationRef, sta
 	if ref.Account.ID <= 0 {
 		var row installationRow
 		err := tx.QueryRow(ctx, `
-			select id, plan, status, coalesce(repository_selection, ''),
-			       updated_at
+			select id, plan, trial_ends_at, status,
+			       coalesce(repository_selection, ''), updated_at
 			from public.installations
 			where github_installation_id = $1 for update`, ref.ID).
-			Scan(&row.id, &row.plan, &row.status, &row.repositorySelection,
-				&row.previousUpdatedAt)
+			Scan(&row.id, &row.plan, &row.trialEndsAt, &row.status,
+				&row.repositorySelection, &row.previousUpdatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return installationRow{}, errUnknownInstallation
 		}
@@ -776,9 +786,9 @@ func upsertInstallation(ctx context.Context, tx pgx.Tx, ref InstallationRef, sta
 					and excluded.status = 'active' then now()
 				else public.installations.installed_at
 			end
-		returning id, plan, status, coalesce(repository_selection, '')`,
+		returning id, plan, trial_ends_at, status, coalesce(repository_selection, '')`,
 		ref.ID, ref.Account.ID, ref.Account.Login, accountType, status, selection).
-		Scan(&row.id, &row.plan, &row.status, &row.repositorySelection)
+		Scan(&row.id, &row.plan, &row.trialEndsAt, &row.status, &row.repositorySelection)
 	if err != nil {
 		return installationRow{}, fmt.Errorf("upsert installation: %w", err)
 	}
@@ -989,7 +999,7 @@ func normalizeAccountType(t string) (string, error) {
 
 // upsertRepositories inserts/updates repositories for an installation.
 // Repositories named by the current event become active while capacity
-// allows: unlimited on paid, at most 2 on free (REQUIREMENT.md section
+// allows: unlimited on paid (including an active star trial), at most 2 on free (REQUIREMENT.md section
 // 2 DEFAULT: the first repositories to receive work are the active
 // ones; the dashboard can change selection later). This includes an
 // existing inactive repository that is selected again or receives PR
@@ -1057,7 +1067,7 @@ const freeActiveRepositoryLimit = 2
 
 func canActivate(inst installationRow, activeCount int) bool {
 	return inst.status == "active" &&
-		(inst.plan == "paid" || activeCount < freeActiveRepositoryLimit)
+		(inst.effectivePlan() == "paid" || activeCount < freeActiveRepositoryLimit)
 }
 
 func countActiveRepositories(ctx context.Context, tx pgx.Tx, installationID string) (int, error) {
@@ -1086,7 +1096,7 @@ func promoteRepositories(ctx context.Context, tx pgx.Tx, inst installationRow, p
 	if err != nil {
 		return err
 	}
-	unlimited := inst.plan == "paid"
+	unlimited := inst.effectivePlan() == "paid"
 	slots := freeActiveRepositoryLimit - activeCount
 	if !unlimited && slots <= 0 {
 		return nil

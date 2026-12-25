@@ -97,8 +97,28 @@ func (f *fakeStore) ListUserInstallations(_ context.Context, userID string) ([]I
 	return f.installations, nil
 }
 
-func (f *fakeStore) UsageCount(_ context.Context, _ string, _, _ time.Time) (int, error) {
+func (f *fakeStore) UsageCount(_ context.Context, _ string, _, _ time.Time,
+	_, _ *time.Time) (int, error) {
 	return f.usage, nil
+}
+
+func (f *fakeStore) ClaimTrial(_ context.Context, installationID string) (
+	time.Time, time.Time, bool, error) {
+	for i := range f.installations {
+		inst := &f.installations[i]
+		if inst.ID != installationID {
+			continue
+		}
+		if inst.Plan != "free" || inst.TrialClaimedAt != nil {
+			return time.Time{}, time.Time{}, false, nil
+		}
+		claimed := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+		ends := claimed.Add(7 * 24 * time.Hour)
+		inst.TrialClaimedAt = &claimed
+		inst.TrialEndsAt = &ends
+		return claimed, ends, true, nil
+	}
+	return time.Time{}, time.Time{}, false, nil
 }
 
 func (f *fakeStore) RepositoryCounts(_ context.Context, _ string) (int, int, error) {
@@ -130,7 +150,8 @@ func (f *fakeStore) PatchRepository(_ context.Context, userID, repositoryID stri
 		plan := ""
 		for _, inst := range f.installations {
 			if inst.ID == repo.InstallationID {
-				plan = inst.Plan
+				plan = inst.EffectivePlanAt(
+					time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC))
 			}
 		}
 		if plan != "paid" &&

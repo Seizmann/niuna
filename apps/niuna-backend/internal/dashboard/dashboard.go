@@ -31,8 +31,10 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/plan"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/secretbox"
 )
 
@@ -85,13 +87,46 @@ type Installation struct {
 	GitHubInstallationID int64  `json:"github_installation_id"`
 	AccountLogin         string `json:"account_login"`
 	AccountType          string `json:"account_type"`
-	Plan                 string `json:"plan"`
-	Status               string `json:"status"`
-	Role                 string `json:"role"`
-	ActiveRepositories   int    `json:"active_repositories"`
+	// Plan is the stored billing plan ("free"/"paid"); Polar and
+	// manual grants own it. EffectivePlan is what limits/features
+	// use: "paid" while a star trial is active. The handler fills
+	// EffectivePlan per request (it is time-dependent).
+	Plan               string     `json:"plan"`
+	EffectivePlan      string     `json:"effective_plan"`
+	Status             string     `json:"status"`
+	Role               string     `json:"role"`
+	ActiveRepositories int        `json:"active_repositories"`
+	TrialClaimedAt     *time.Time `json:"trial_claimed_at"`
+	TrialEndsAt        *time.Time `json:"trial_ends_at"`
 	// CycleStartedAt anchors the monthly usage cycle; the derived
 	// window is what the API returns, not the anchor itself.
 	CycleStartedAt time.Time `json:"-"`
+}
+
+// EffectivePlanAt resolves the effective plan at now.
+func (inst Installation) EffectivePlanAt(now time.Time) string {
+	return plan.Effective(inst.Plan, inst.TrialEndsAt, now)
+}
+
+// Trial is the star-trial block in overview/billing responses.
+type Trial struct {
+	// Eligible: stored plan free and trial never claimed.
+	Eligible  bool       `json:"eligible"`
+	ClaimedAt *time.Time `json:"claimed_at"`
+	EndsAt    *time.Time `json:"ends_at"`
+	Active    bool       `json:"active"`
+	DaysLeft  int        `json:"days_left"`
+}
+
+// TrialAt builds the trial block for this installation at now.
+func (inst Installation) TrialAt(now time.Time) Trial {
+	return Trial{
+		Eligible:  inst.Plan == "free" && inst.TrialClaimedAt == nil,
+		ClaimedAt: inst.TrialClaimedAt,
+		EndsAt:    inst.TrialEndsAt,
+		Active:    plan.TrialActive(inst.TrialEndsAt, now),
+		DaysLeft:  plan.DaysLeft(inst.TrialEndsAt, now),
+	}
 }
 
 // Repository is one installed repository with its dashboard settings.
@@ -186,8 +221,14 @@ type Store interface {
 	UserBySessionHash(ctx context.Context, tokenHash string) (User, error)
 	DeleteSession(ctx context.Context, tokenHash string) error
 	ListUserInstallations(ctx context.Context, userID string) ([]Installation, error)
-	// UsageCount counts completed usage in [start, end).
-	UsageCount(ctx context.Context, installationID string, start, end time.Time) (int, error)
+	// UsageCount counts completed usage in [start, end), excluding
+	// rows created in [excludeStart, excludeEnd) when both are set
+	// (star-trial usage never eats the free allowance).
+	UsageCount(ctx context.Context, installationID string, start, end time.Time, excludeStart, excludeEnd *time.Time) (int, error)
+	// ClaimTrial atomically claims the one-time star trial:
+	// claimed=false when the installation is already paid or the
+	// trial was already claimed (race-safe conditional update).
+	ClaimTrial(ctx context.Context, installationID string) (claimedAt, endsAt time.Time, claimed bool, err error)
 	RepositoryCounts(ctx context.Context, installationID string) (active, total int, err error)
 	RecentReviews(ctx context.Context, installationID string, limit int) ([]RecentReview, error)
 	ListRepositories(ctx context.Context, installationID string) ([]Repository, error)
@@ -238,6 +279,10 @@ type Options struct {
 	AllowedOrigins []string
 	// Billing may be nil/unconfigured; checkout then answers 503.
 	Billing Billing
+	// StarCheck verifies the user starred the Niuna repository for
+	// the trial claim (githubapp.Client.HasStarred in main). Nil:
+	// the claim route answers 503 not_configured.
+	StarCheck func(ctx context.Context, githubInstallationID, githubUserID int64) (bool, error)
 	// AdminStore backs /api/v1/admin/* (step 9); nil answers 503.
 	AdminStore AdminStore
 	// SecretBox encrypts LLM API keys and TOTP secrets at rest
@@ -261,6 +306,9 @@ type handler struct {
 	secureCookies  bool
 	allowedOrigins map[string]bool
 	billingClient  Billing
+	starCheck      func(ctx context.Context, githubInstallationID, githubUserID int64) (bool, error)
+	starCacheMu    sync.Mutex
+	starCache      map[int64]starCacheEntry
 	adminStore     AdminStore
 	secretBox      *secretbox.Box
 	logger         *slog.Logger
@@ -295,6 +343,8 @@ func New(opts Options) http.Handler {
 		secureCookies:  opts.SecureCookies,
 		allowedOrigins: make(map[string]bool, len(opts.AllowedOrigins)),
 		billingClient:  opts.Billing,
+		starCheck:      opts.StarCheck,
+		starCache:      make(map[int64]starCacheEntry),
 		adminStore:     opts.AdminStore,
 		secretBox:      opts.SecretBox,
 		logger:         logger,
@@ -314,6 +364,7 @@ func New(opts Options) http.Handler {
 	mux.Handle("PATCH /api/v1/dashboard/repositories/{id}", h.csrf(h.session(http.HandlerFunc(h.patchRepository))))
 	mux.Handle("GET /api/v1/dashboard/billing", h.session(http.HandlerFunc(h.billing)))
 	mux.Handle("POST /api/v1/billing/checkout", h.csrf(h.session(http.HandlerFunc(h.billingCheckout))))
+	mux.Handle("POST /api/v1/billing/trial/claim", h.csrf(h.session(http.HandlerFunc(h.claimTrial))))
 	mux.Handle("POST /api/v1/billing/portal", h.csrf(h.session(http.HandlerFunc(h.billingPortal))))
 	mux.Handle("GET /api/v1/dashboard/settings", h.session(http.HandlerFunc(h.settings)))
 	h.registerAdminRoutes(mux)
@@ -331,6 +382,7 @@ func (h *handler) fallback(w http.ResponseWriter, r *http.Request) {
 		"/api/v1/dashboard/overview", "/api/v1/dashboard/repositories",
 		"/api/v1/dashboard/billing", "/api/v1/dashboard/settings",
 		"/api/v1/billing/checkout", "/api/v1/billing/portal",
+		"/api/v1/billing/trial/claim",
 		"/api/v1/admin/me", "/api/v1/admin/totp/status",
 		"/api/v1/admin/totp/enroll", "/api/v1/admin/totp/verify",
 		"/api/v1/admin/overview", "/api/v1/admin/installations",

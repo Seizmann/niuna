@@ -20,7 +20,8 @@ declare
     'audit_log', 'user_recovery_codes'
   ];
   expected_indexes text[] := array[
-    'installations_account_idx', 'repositories_active_idx',
+    'installations_account_idx', 'installations_trial_ends_idx',
+    'repositories_active_idx',
     'usage_events_installation_created_idx',
     'usage_events_installation_status_completed_idx',
     'reviews_repository_idx',
@@ -208,6 +209,20 @@ begin
     raise exception 'reviews.last_fix_sha must be text';
   end if;
 
+  -- Star trial (2026-12-25): claim window columns + check.
+  if (select count(*) from information_schema.columns
+      where table_schema = 'public' and table_name = 'installations'
+        and column_name in ('trial_claimed_at', 'trial_ends_at')
+        and data_type = 'timestamp with time zone'
+        and is_nullable = 'YES') <> 2 then
+    raise exception 'installations trial columns must be nullable timestamptz';
+  end if;
+  if not exists (select 1 from pg_constraint
+                 where conrelid = 'public.installations'::regclass
+                   and conname = 'installations_trial_window_check') then
+    raise exception 'installations trial window check missing';
+  end if;
+
   -- Unique GitHub IDs.
   if not exists (select 1 from pg_constraint
                  where conrelid = 'public.users'::regclass
@@ -287,6 +302,36 @@ begin
   update public.repositories set is_active = true where id = v_repo3;
   update public.installations set plan = 'free' where id = v_installation;
   update public.repositories set is_active = false where id = v_repo3;
+
+  -- An active star trial (stored plan still free) lifts it too;
+  -- an expired trial does not.
+  update public.installations
+  set trial_claimed_at = now(), trial_ends_at = now() + interval '7 days'
+  where id = v_installation;
+  update public.repositories set is_active = true where id = v_repo3;
+  update public.repositories set is_active = false where id = v_repo3;
+  update public.installations
+  set trial_claimed_at = now() - interval '8 days',
+      trial_ends_at = now() - interval '1 day'
+  where id = v_installation;
+  begin
+    update public.repositories set is_active = true where id = v_repo3;
+    raise exception 'expired trial lifted the free-plan repo limit';
+  exception when check_violation then
+    null; -- expected
+  end;
+  -- Half-set / inverted trial windows are rejected.
+  begin
+    update public.installations
+    set trial_claimed_at = now(), trial_ends_at = null
+    where id = v_installation;
+    raise exception 'half-set trial window was not rejected';
+  exception when check_violation then
+    null; -- expected
+  end;
+  update public.installations
+  set trial_claimed_at = null, trial_ends_at = null
+  where id = v_installation;
 
   -- Usage counting in the current cycle.
   insert into public.usage_events

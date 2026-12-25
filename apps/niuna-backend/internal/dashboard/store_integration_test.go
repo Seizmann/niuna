@@ -159,7 +159,7 @@ func TestIntegrationDashboardStore(t *testing.T) {
 	// Usage, counts, recent reviews, repositories, subscription.
 	now := time.Now().UTC()
 	used, err := store.UsageCount(ctx, installationID,
-		now.Add(-48*time.Hour), now.Add(time.Hour))
+		now.Add(-48*time.Hour), now.Add(time.Hour), nil, nil)
 	if err != nil || used != 1 {
 		t.Fatalf("usage count: %d err=%v", used, err)
 	}
@@ -287,5 +287,87 @@ func TestIntegrationDashboardStore(t *testing.T) {
 	}
 	if list, err := store.ListUserInstallations(ctx, userID); err != nil || len(list) != 0 {
 		t.Fatalf("mapping not cleared: %+v err=%v", list, err)
+	}
+}
+
+// TestIntegrationStarTrialClaim covers the atomic trial claim, the
+// Pro/active-slot gates during the trial (including the database
+// trigger), and trial-usage exclusion in UsageCount.
+func TestIntegrationStarTrialClaim(t *testing.T) {
+	store, pool := testStore(t)
+	ctx := context.Background()
+	userID, installationID, repoIDs, _ := seedDashboard(t, pool)
+	if err := store.RefreshUserInstallations(ctx,
+		User{ID: userID, GitHubUserID: 1},
+		[]GitHubInstallation{}); err != nil {
+		t.Fatalf("refresh mapping: %v", err)
+	}
+	// Map the user to the installation directly (owner).
+	if _, err := pool.Exec(ctx, `
+		insert into public.user_installations
+		  (user_id, installation_id, github_installation_id,
+		   account_login, account_type, role)
+		select $1, i.id, i.github_installation_id, i.account_login,
+		       i.account_type, 'owner'
+		from public.installations i where i.id = $2`,
+		userID, installationID); err != nil {
+		t.Fatalf("map user installation: %v", err)
+	}
+
+	claimedAt, endsAt, claimed, err := store.ClaimTrial(ctx, installationID)
+	if err != nil || !claimed {
+		t.Fatalf("claim trial: claimed=%v err=%v", claimed, err)
+	}
+	if diff := endsAt.Sub(claimedAt); diff != 7*24*time.Hour {
+		t.Fatalf("trial length = %v, want 7 days", diff)
+	}
+	// Once per installation: the second claim updates zero rows.
+	if _, _, claimed, err := store.ClaimTrial(ctx, installationID); err != nil || claimed {
+		t.Fatalf("second claim: claimed=%v err=%v", claimed, err)
+	}
+
+	// During the trial: Pro toggle and a third active repository
+	// (past the free cap, trigger included) both succeed.
+	yes := true
+	if _, err := store.PatchRepository(ctx, userID, repoIDs[0],
+		RepositoryPatch{AutoApprove: &yes}); err != nil {
+		t.Fatalf("enable auto-approve during trial: %v", err)
+	}
+	if _, err := store.PatchRepository(ctx, userID, repoIDs[2],
+		RepositoryPatch{Active: &yes}); err != nil {
+		t.Fatalf("activate third repository during trial: %v", err)
+	}
+
+	// Usage created inside the trial window is excluded when the
+	// exclusion window is passed, counted otherwise.
+	now := time.Now().UTC()
+	usedAll, err := store.UsageCount(ctx, installationID,
+		now.Add(-48*time.Hour), now.Add(time.Hour), nil, nil)
+	if err != nil {
+		t.Fatalf("usage count all: %v", err)
+	}
+	usedExcluded, err := store.UsageCount(ctx, installationID,
+		now.Add(-48*time.Hour), now.Add(time.Hour), &claimedAt, &endsAt)
+	if err != nil {
+		t.Fatalf("usage count excluded: %v", err)
+	}
+	// The seeded usage row predates the claim, so both counts agree;
+	// add one in-trial row and only the unexcluded count grows.
+	if _, err := pool.Exec(ctx, `
+		insert into public.usage_events
+		  (installation_id, repository_id, kind, pr_number,
+		   github_delivery_id, status, completed_at)
+		values ($1, $2, 'auto_review', 8, $3, 'completed', now())`,
+		installationID, repoIDs[0],
+		fmt.Sprintf("trial-usage-%d", time.Now().UnixNano())); err != nil {
+		t.Fatalf("seed trial usage: %v", err)
+	}
+	usedAllAfter, _ := store.UsageCount(ctx, installationID,
+		now.Add(-48*time.Hour), now.Add(time.Hour), nil, nil)
+	usedExcludedAfter, _ := store.UsageCount(ctx, installationID,
+		now.Add(-48*time.Hour), now.Add(time.Hour), &claimedAt, &endsAt)
+	if usedAllAfter != usedAll+1 || usedExcludedAfter != usedExcluded {
+		t.Fatalf("trial exclusion: all %d->%d, excluded %d->%d",
+			usedAll, usedAllAfter, usedExcluded, usedExcludedAfter)
 	}
 }
