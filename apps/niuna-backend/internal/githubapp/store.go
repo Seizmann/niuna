@@ -629,9 +629,12 @@ func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult
 			ignored = "repository_removed"
 		case !isEnabled:
 			ignored = "repository_disabled"
-		case !isActive && inst.plan != "paid":
+		case !isActive && inst.plan != "paid" &&
+			jobType != jobs.TypeAutonomyMerge:
 			// Beyond the free plan's active repositories: explain
 			// the limit on the PR (once) instead of reviewing.
+			// Merge-watcher jobs never become limit comments: an
+			// inactive repository simply cannot auto-merge.
 			jobType = jobs.TypeLimitComment
 		case !isActive:
 			// Paid installations never reach this branch for an

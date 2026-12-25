@@ -180,6 +180,31 @@ type payload struct {
 		Body string `json:"body"` // routing only; never stored or logged
 		User Sender `json:"user"`
 	} `json:"comment"`
+	// Merge watcher fields (autonomy boundaries, 2026-12-25). The
+	// GitHub App must subscribe to check_suite, status, and
+	// pull_request_review events for auto-merge re-evaluation; see
+	// the backend README owner checklist.
+	CheckSuite *struct {
+		HeadSHA      string `json:"head_sha"`
+		Conclusion   string `json:"conclusion"`
+		PullRequests []struct {
+			Number int `json:"number"`
+			Head   struct {
+				SHA string `json:"sha"`
+				Ref string `json:"ref"`
+			} `json:"head"`
+		} `json:"pull_requests"`
+	} `json:"check_suite"`
+	Review *struct {
+		State string `json:"state"`
+		User  Sender `json:"user"`
+	} `json:"review"`
+	// status event: commit state with no PR number.
+	State    string `json:"state"`
+	SHA      string `json:"sha"`
+	Branches []struct {
+		Name string `json:"name"`
+	} `json:"branches"`
 }
 
 func (h *WebhookHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -283,6 +308,8 @@ func (h *WebhookHandler) route(ctx context.Context, event, deliveryID string, p 
 		return h.handlePullRequest(ctx, deliveryID, p)
 	case "issue_comment", "pull_request_review_comment":
 		return h.handleComment(ctx, event, deliveryID, p)
+	case "check_suite", "status", "pull_request_review":
+		return h.handleMergeWatcher(ctx, event, deliveryID, p)
 	default:
 		return "ignored", map[string]any{"reason": "unknown_event"}, nil
 	}
@@ -324,7 +351,16 @@ func (h *WebhookHandler) handlePullRequest(ctx context.Context, deliveryID strin
 	if p.PullRequest.Draft {
 		return "ignored", map[string]any{"reason": "draft_pull_request"}, nil
 	}
-	if p.Sender.Type == "Bot" || p.PullRequest.User.Type == "Bot" {
+	// Loop prevention (autonomy boundaries): Niuna's own auto-fix
+	// commit arrives as a synchronize from rexio-niuna[bot]. The fixed
+	// head is re-reviewed so approve/merge can proceed on fresh
+	// counts, but the job is flagged suppress_auto_fix so auto-fix
+	// can never retrigger from its own commit. Every other bot
+	// sender, and bot-authored PRs, stay ignored.
+	niunaFixCommit := p.Action == "synchronize" &&
+		strings.EqualFold(p.Sender.Login, h.slug+"[bot]")
+	if p.PullRequest.User.Type == "Bot" ||
+		(p.Sender.Type == "Bot" && !niunaFixCommit) {
 		return "ignored", map[string]any{"reason": "bot_pull_request"}, nil
 	}
 	if h.store == nil {
@@ -345,6 +381,69 @@ func (h *WebhookHandler) handlePullRequest(ctx context.Context, deliveryID strin
 			"pr_number":              p.PullRequest.Number,
 			"head_sha":               p.PullRequest.Head.SHA,
 			"draft":                  p.PullRequest.Draft,
+			"sender_id":              p.Sender.ID,
+			"sender_login":           p.Sender.Login,
+			"suppress_auto_fix":      niunaFixCommit,
+		},
+	})
+	return enqueueResponse(res, err)
+}
+
+// handleMergeWatcher enqueues an autonomy_merge job when CI or
+// approval state may have changed. It never merges inline: the job
+// re-evaluates every condition (toggles, plan, stored clean counts
+// for the current head, live checks, approvals) in the worker.
+// Bot senders are expected here (CI apps, Niuna's own approval), so
+// unlike PR/comment events they are not filtered.
+func (h *WebhookHandler) handleMergeWatcher(ctx context.Context, event, deliveryID string, p payload) (string, map[string]any, error) {
+	prNumber := 0
+	headSHA := ""
+	switch event {
+	case "check_suite":
+		if p.Action != "completed" || p.CheckSuite == nil {
+			return "ignored", map[string]any{"reason": "action_not_routed"}, nil
+		}
+		headSHA = p.CheckSuite.HeadSHA
+		if len(p.CheckSuite.PullRequests) > 0 {
+			prNumber = p.CheckSuite.PullRequests[0].Number
+		}
+		// A check suite with no associated PR (fork head, or the PR
+		// association is empty) still enqueues with pr_number 0; the
+		// worker resolves open PRs by head SHA.
+	case "status":
+		// Legacy commit status: no action, no PR number. Only a
+		// success state can newly satisfy the merge gate.
+		if p.State != "success" || p.SHA == "" {
+			return "ignored", map[string]any{"reason": "status_not_success"}, nil
+		}
+		headSHA = p.SHA
+	case "pull_request_review":
+		if p.Action != "submitted" || p.PullRequest == nil {
+			return "ignored", map[string]any{"reason": "action_not_routed"}, nil
+		}
+		if p.PullRequest.Draft || p.PullRequest.User.Type == "Bot" {
+			return "ignored", map[string]any{"reason": "draft_or_bot_pull_request"}, nil
+		}
+		prNumber = p.PullRequest.Number
+		headSHA = p.PullRequest.Head.SHA
+	}
+	if h.store == nil {
+		return "", nil, errStoreNotConfigured
+	}
+	res, err := h.store.EnqueueJob(ctx, jobRequest{
+		Type:         jobs.TypeAutonomyMerge,
+		DeliveryID:   deliveryID,
+		Installation: p.Installation,
+		Repository:   p.Repository,
+		Payload: map[string]any{
+			"event":                  event,
+			"action":                 p.Action,
+			"delivery_id":            deliveryID,
+			"github_installation_id": p.Installation.ID,
+			"github_repository_id":   p.Repository.ID,
+			"repository_full_name":   p.Repository.FullName,
+			"pr_number":              prNumber,
+			"head_sha":               headSHA,
 			"sender_id":              p.Sender.ID,
 			"sender_login":           p.Sender.Login,
 		},
@@ -424,7 +523,7 @@ func enqueueResponse(res enqueueResult, err error) (string, map[string]any, erro
 // usage for it (REQUIREMENT.md section 4 DEFAULT).
 const CommandUnknown = "unknown"
 
-// parseCommand extracts a v1 command (review/explain/summary) from a
+// parseCommand extracts a command (review/explain/summary/fix) from a
 // comment mentioning the bot, e.g. "@rexio-niuna review". A mention
 // followed by any other word, or a bare mention, returns
 // CommandUnknown so authorized users get a help reply. Returns "" when
@@ -432,7 +531,7 @@ const CommandUnknown = "unknown"
 // command handler; the comment body is never stored.
 func parseCommand(slug, body string) string {
 	mention := `(?i)@` + regexp.QuoteMeta(slug) + `\b`
-	known := regexp.MustCompile(mention + `\s+(review|explain|summary)\b`)
+	known := regexp.MustCompile(mention + `\s+(review|explain|summary|fix)\b`)
 	if m := known.FindStringSubmatch(body); m != nil {
 		return strings.ToLower(m[1])
 	}
@@ -441,7 +540,7 @@ func parseCommand(slug, body string) string {
 	if m == nil {
 		return ""
 	}
-	// Any immediate word after the mention that is not a v1 command is
+	// Any immediate word after the mention that is not a known command is
 	// an unrecognized command attempt; a bare mention gets help too.
 	// The handler only replies to authorized users and edits one help
 	// comment in place, so this cannot spam a thread.
