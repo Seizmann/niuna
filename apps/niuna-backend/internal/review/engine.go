@@ -32,6 +32,19 @@ type GitHub interface {
 	GetReviewComment(ctx context.Context, installationID int64, repoFullName string, commentID int64) (githubapp.Comment, error)
 	ListIssueComments(ctx context.Context, installationID int64, repoFullName string, number int) ([]githubapp.Comment, error)
 	RepositoryPermission(ctx context.Context, installationID int64, repoFullName, username string) (string, error)
+	// Autonomy boundaries (2026-12-25): approval, merge evaluation,
+	// and Git Data commits for auto-fix.
+	CreateApprovalReview(ctx context.Context, installationID int64, repoFullName string, number int, commitSHA, body string) error
+	ListPullRequestReviews(ctx context.Context, installationID int64, repoFullName string, number int) ([]githubapp.PRReview, error)
+	GetCombinedStatus(ctx context.Context, installationID int64, repoFullName, ref string) (githubapp.CombinedStatus, error)
+	ListCheckRuns(ctx context.Context, installationID int64, repoFullName, ref string) ([]githubapp.CheckRunStatus, error)
+	MergePullRequest(ctx context.Context, installationID int64, repoFullName string, number int, headSHA, method string) (githubapp.MergeResult, error)
+	ListOpenPullRequests(ctx context.Context, installationID int64, repoFullName string) ([]githubapp.PullRequest, error)
+	GetCommitTreeSHA(ctx context.Context, installationID int64, repoFullName, commitSHA string) (string, error)
+	CreateBlob(ctx context.Context, installationID int64, repoFullName, content string) (string, error)
+	CreateTree(ctx context.Context, installationID int64, repoFullName, baseTreeSHA string, entries []githubapp.TreeEntry) (string, error)
+	CreateCommit(ctx context.Context, installationID int64, repoFullName, message, treeSHA string, parents []string) (string, error)
+	UpdateBranchRef(ctx context.Context, installationID int64, repoFullName, branch, sha string) error
 }
 
 // LLM is the slice of the LLM client the engine uses.
@@ -75,6 +88,14 @@ type jobPayload struct {
 	CommentID   int64  `json:"comment_id"`
 	Command     string `json:"command"`
 	SenderLogin string `json:"sender_login"`
+	// SuppressAutoFix is set on the incremental review triggered by
+	// Niuna's own auto-fix commit: the fixed head is re-reviewed (so
+	// approve/merge can proceed on fresh counts) but auto-fix never
+	// retriggers from its own commit.
+	SuppressAutoFix bool `json:"suppress_auto_fix"`
+	// Trigger distinguishes autonomy_fix origins: "auto" (after a
+	// review with findings) or "command" (@rexio-niuna fix).
+	Trigger string `json:"trigger"`
 }
 
 var shaPattern = regexp.MustCompile(`^[0-9a-f]{7,64}$`)
@@ -227,7 +248,7 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 				}
 			}
 			if err := e.Store.MarkCompleted(ctx, rctx, payload.PRNumber, headSHA,
-				existing.ID, recoveryKind, payload.DeliveryID, "", token); err != nil {
+				existing.ID, recoveryKind, payload.DeliveryID, "", token, nil); err != nil {
 				if token != "" {
 					e.releaseCommandClaim(ctx, payload.DeliveryID, token)
 				}
@@ -398,12 +419,16 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 			usageKind = jobs.TypeIncrementalReview
 		}
 	}
+	critical, warning, suggestion := SeverityCounts(result.Findings)
+	counts := FindingCounts{
+		Critical: critical, Warning: warning, Suggestion: suggestion,
+	}
 	if err := e.Store.MarkCompleted(ctx, rctx, payload.PRNumber, pr.HeadSHA,
-		commentID, usageKind, payload.DeliveryID, model, claimToken); err != nil {
+		commentID, usageKind, payload.DeliveryID, model, claimToken,
+		&counts); err != nil {
 		return err
 	}
 	releaseClaim = false
-	critical, warning, suggestion := SeverityCounts(result.Findings)
 	e.completeCheck(ctx, log, installationID, repo, checkRun, "success",
 		"Review complete",
 		fmt.Sprintf("Niuna reviewed this pull request: %d critical, %d warning, %d suggestion finding(s). See the summary comment for details.",
@@ -413,6 +438,12 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		"files_reviewed", len(diff.Files), "files_skipped", len(diff.SkippedNames),
 		"critical", critical, "warning", warning, "suggestion", suggestion,
 		"model", model)
+	// Autonomy boundaries: approve/merge on a clean review, or
+	// enqueue one fix flow when findings remain. Best effort — the
+	// review itself is complete and counted; autonomy failures are
+	// logged and re-evaluated by later webhook events, never by
+	// retrying (and duplicating) this review.
+	e.afterReviewAutonomy(ctx, rctx, payload, pr, counts)
 	return nil
 }
 

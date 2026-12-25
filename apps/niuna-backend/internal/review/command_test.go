@@ -374,7 +374,7 @@ func TestCommandBanglaSummary(t *testing.T) {
 	}
 	body := gh.createdBodies[0]
 	if !strings.Contains(body, "cache যোগ") ||
-		!strings.Contains(body, "শুধু comment করে") ||
+		!strings.Contains(body, "enable করা থাকলেই") ||
 		!strings.Contains(body, "[RexiO Niuna](https://niuna.rexio.pro)") {
 		t.Fatalf("bangla summary wrong:\n%s", body)
 	}

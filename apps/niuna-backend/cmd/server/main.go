@@ -114,6 +114,8 @@ func run() error {
 		worker.Register(jobs.TypeIncrementalReview, engine.Handle)
 		worker.Register(jobs.TypeCommand, engine.HandleCommand)
 		worker.Register(jobs.TypeLimitComment, engine.HandleLimitComment)
+		worker.Register(jobs.TypeAutonomyFix, engine.HandleAutonomyFix)
+		worker.Register(jobs.TypeAutonomyMerge, engine.HandleAutonomyMerge)
 		go worker.Run(ctx)
 		logger.Info("review/command/limit worker started", "concurrency", cfg.WorkerConcurrency)
 	} else {

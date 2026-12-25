@@ -126,12 +126,14 @@ func TestIntegrationReviewStoreAndModels(t *testing.T) {
 		t.Fatalf("mark running: %v", err)
 	}
 	if err := store.MarkCompleted(ctx, rctx, 7, headSHA, 4242,
-		"auto_review", delivery, "model--primary", ""); err != nil {
+		"auto_review", delivery, "model--primary", "",
+		&FindingCounts{Critical: 1, Warning: 2}); err != nil {
 		t.Fatalf("mark completed: %v", err)
 	}
 	// Idempotent usage: same delivery again must not double-count.
 	if err := store.MarkCompleted(ctx, rctx, 7, headSHA, 4242,
-		"auto_review", delivery, "model--primary", ""); err != nil {
+		"auto_review", delivery, "model--primary", "",
+		&FindingCounts{Critical: 1, Warning: 2}); err != nil {
 		t.Fatalf("mark completed again: %v", err)
 	}
 	var usageCount int

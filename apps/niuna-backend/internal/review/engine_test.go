@@ -43,6 +43,24 @@ type fakeGitHub struct {
 	permissionFor  []string
 	existing       []githubapp.Comment
 	createdBodies  []string
+	// autonomy fakes
+	reviews        []githubapp.PRReview
+	approvals      int
+	approveErr     error
+	combinedStatus githubapp.CombinedStatus
+	combinedErr    error
+	checkRuns      []githubapp.CheckRunStatus
+	merges         int
+	mergeErr       error
+	openPRs        []githubapp.PullRequest
+	blobErr        error
+	refErr         error
+	refBranch      string
+	refSHA         string
+	commitMessage  string
+	commitParents  []string
+	treeEntries    []githubapp.TreeEntry
+	blobContents   []string
 }
 
 func (f *fakeGitHub) GetPullRequest(context.Context, int64, string, int) (githubapp.PullRequest, error) {
@@ -114,6 +132,66 @@ func (f *fakeGitHub) CompleteCheckRun(_ context.Context, _ int64, _ string, _ in
 	f.checkSummary = summary
 	return nil
 }
+func (f *fakeGitHub) CreateApprovalReview(_ context.Context, _ int64, _ string, _ int, commitSHA, _ string) error {
+	if f.approveErr != nil {
+		return f.approveErr
+	}
+	f.approvals++
+	f.reviews = append(f.reviews, githubapp.PRReview{
+		State: "APPROVED", CommitID: commitSHA,
+		Author: "rexio-niuna[bot]", AuthorBot: true,
+	})
+	return nil
+}
+func (f *fakeGitHub) ListPullRequestReviews(context.Context, int64, string, int) ([]githubapp.PRReview, error) {
+	return f.reviews, nil
+}
+func (f *fakeGitHub) GetCombinedStatus(context.Context, int64, string, string) (githubapp.CombinedStatus, error) {
+	return f.combinedStatus, f.combinedErr
+}
+func (f *fakeGitHub) ListCheckRuns(context.Context, int64, string, string) ([]githubapp.CheckRunStatus, error) {
+	return f.checkRuns, nil
+}
+func (f *fakeGitHub) MergePullRequest(_ context.Context, _ int64, _ string, _ int, _, method string) (githubapp.MergeResult, error) {
+	if f.mergeErr != nil {
+		return githubapp.MergeResult{}, f.mergeErr
+	}
+	if method != "squash" {
+		return githubapp.MergeResult{}, fmt.Errorf("merge method %q, want squash", method)
+	}
+	f.merges++
+	return githubapp.MergeResult{SHA: "merge-sha", Merged: true}, nil
+}
+func (f *fakeGitHub) ListOpenPullRequests(context.Context, int64, string) ([]githubapp.PullRequest, error) {
+	return f.openPRs, nil
+}
+func (f *fakeGitHub) GetCommitTreeSHA(context.Context, int64, string, string) (string, error) {
+	return "tree-base", nil
+}
+func (f *fakeGitHub) CreateBlob(_ context.Context, _ int64, _, content string) (string, error) {
+	if f.blobErr != nil {
+		return "", f.blobErr
+	}
+	f.blobContents = append(f.blobContents, content)
+	return fmt.Sprintf("blob-%d", len(f.blobContents)), nil
+}
+func (f *fakeGitHub) CreateTree(_ context.Context, _ int64, _, _ string, entries []githubapp.TreeEntry) (string, error) {
+	f.treeEntries = entries
+	return "tree-new", nil
+}
+func (f *fakeGitHub) CreateCommit(_ context.Context, _ int64, _, message, _ string, parents []string) (string, error) {
+	f.commitMessage = message
+	f.commitParents = parents
+	return "fixcommit123", nil
+}
+func (f *fakeGitHub) UpdateBranchRef(_ context.Context, _ int64, _, branch, sha string) error {
+	if f.refErr != nil {
+		return f.refErr
+	}
+	f.refBranch = branch
+	f.refSHA = sha
+	return nil
+}
 
 type fakeStore struct {
 	ctx       Context
@@ -136,6 +214,17 @@ type fakeStore struct {
 	// claimLimitErr, when set, makes ClaimUsage fail with it for
 	// deliveries that do not already hold a pending claim.
 	claimLimitErr error
+	// autonomy fakes
+	enqueued   []enqueuedJob
+	audits     []string
+	lastCounts *FindingCounts
+	fixSHA     string
+}
+
+type enqueuedJob struct {
+	jobType string
+	payload map[string]any
+	dedupe  string
 }
 
 func (f *fakeStore) LoadContext(context.Context, int64, int64, int) (Context, error) {
@@ -177,7 +266,8 @@ func (f *fakeStore) finalizeUsage(usageKind, deliveryID, modelName string) {
 	f.usageKind = usageKind
 }
 
-func (f *fakeStore) MarkCompleted(_ context.Context, _ Context, _ int, _ string, _ int64, usageKind, deliveryID, modelName, claimToken string) error {
+func (f *fakeStore) MarkCompleted(_ context.Context, _ Context, _ int, _ string, _ int64, usageKind, deliveryID, modelName, claimToken string, counts *FindingCounts) error {
+	f.lastCounts = counts
 	if f.markCompletedErrOnce != nil {
 		err := f.markCompletedErrOnce
 		f.markCompletedErrOnce = nil
@@ -265,6 +355,31 @@ func (f *fakeStore) MarkSkipped(context.Context, Context, int, string) error {
 }
 func (f *fakeStore) MarkFailed(context.Context, Context, int, string) error {
 	f.failed = true
+	return nil
+}
+func (f *fakeStore) ReserveFixAttempt(context.Context, Context, int, string) (int, bool, error) {
+	if f.ctx.FixAttempts >= MaxFixAttempts {
+		return MaxFixAttempts, false, nil
+	}
+	f.ctx.FixAttempts++
+	return f.ctx.FixAttempts, true, nil
+}
+func (f *fakeStore) RecordFixCommit(_ context.Context, _ Context, _ int, fixSHA string) error {
+	f.fixSHA = fixSHA
+	f.ctx.LastFixSHA = fixSHA
+	return nil
+}
+func (f *fakeStore) EnqueueAutonomyJob(_ context.Context, _ Context, jobType string, payload map[string]any, dedupeKey string) error {
+	for _, existing := range f.enqueued {
+		if existing.dedupe == dedupeKey {
+			return nil
+		}
+	}
+	f.enqueued = append(f.enqueued, enqueuedJob{jobType, payload, dedupeKey})
+	return nil
+}
+func (f *fakeStore) RecordAudit(_ context.Context, action, _, _ string, _ map[string]any) error {
+	f.audits = append(f.audits, action)
 	return nil
 }
 

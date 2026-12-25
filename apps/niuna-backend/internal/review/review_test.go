@@ -200,7 +200,7 @@ func TestRenderSummaryNoFindingsInlineFallback(t *testing.T) {
 	}
 	for _, want := range []string{"plan: paid",
 		"Reviewed by [RexiO Niuna](https://niuna.rexio.pro)",
-		"AI code review that only comments"} {
+		"AI code review; it approves, fixes, or merges only when the repository owner enables it"} {
 		if !strings.Contains(summary, want) {
 			t.Fatalf("summary footer missing %q:\n%s", want, summary)
 		}

@@ -23,6 +23,9 @@ const (
 	CommandReview  = "review"
 	CommandExplain = "explain"
 	CommandSummary = "summary"
+	// CommandFix commits fixes for review findings to the PR branch
+	// when auto-fix is enabled for the repository (2026-12-25).
+	CommandFix     = "fix"
 	CommandUnknown = githubapp.CommandUnknown
 )
 
@@ -36,6 +39,8 @@ func usageKindForCommand(command string) string {
 		return "command_explain"
 	case CommandSummary:
 		return "command_summary"
+	case CommandFix:
+		return "command_fix"
 	default:
 		return ""
 	}
@@ -235,6 +240,13 @@ func (e *Engine) HandleCommand(ctx context.Context, job jobs.Job) error {
 				payload.DeliveryID, claim.Token)
 		}
 		return err
+	case CommandFix:
+		// Same authorization as every command (checked above). The
+		// fix flow itself checks the auto-fix toggle, fork/draft/bot
+		// eligibility, and the attempt cap, posting a status comment
+		// and counting no usage when it cannot run; a completed fix
+		// counts 1 review (command_fix).
+		return e.runFix(ctx, payload, rctx, pr, "command")
 	case CommandSummary, CommandExplain:
 		if pr.State != "open" {
 			return e.postCommandStatus(ctx, installationID, repo, payload, rctx, pr)
@@ -322,7 +334,7 @@ func (e *Engine) recoverPostedCommandOutput(ctx context.Context, payload jobPayl
 		}
 		if err := e.Store.MarkCompleted(ctx, rctx, payload.PRNumber, headSHA,
 			existing.ID, usageKindForCommand(payload.Command),
-			payload.DeliveryID, "", token); err != nil {
+			payload.DeliveryID, "", token, nil); err != nil {
 			if token != "" {
 				e.releaseCommandClaim(ctx, payload.DeliveryID, token)
 			}
@@ -822,12 +834,14 @@ func RenderHelpComment(language, headSHA, plan, deliveryID string) string {
 		b.WriteString("আমি এই command-গুলো বুঝি:\n\n" +
 			"- `@rexio-niuna review` — নতুন করে full review\n" +
 			"- `@rexio-niuna explain` — পরিবর্তনটা সহজ ভাষায় ব্যাখ্যা (পরে প্রশ্নও লেখা যায়)\n" +
-			"- `@rexio-niuna summary` — PR-এর সংক্ষিপ্ত summary\n")
+			"- `@rexio-niuna summary` — PR-এর সংক্ষিপ্ত summary\n" +
+			"- `@rexio-niuna fix` — findings fix করে PR branch-এ commit (repository-তে auto-fix enable থাকলে)\n")
 	} else {
 		b.WriteString("I understand these commands:\n\n" +
 			"- `@rexio-niuna review` — run a fresh full review\n" +
 			"- `@rexio-niuna explain` — explain the change in plain language (a question may follow)\n" +
-			"- `@rexio-niuna summary` — post a concise PR summary\n")
+			"- `@rexio-niuna summary` — post a concise PR summary\n" +
+			"- `@rexio-niuna fix` — commit fixes for the findings to the PR branch (when auto-fix is enabled for the repository)\n")
 	}
 	writeCommandFooter(&b, headSHA, plan, bn)
 	return b.String()
@@ -913,10 +927,10 @@ func writeCommandFooter(b *strings.Builder, headSHA, plan string, bn bool) {
 		sha = sha[:7]
 	}
 	if bn {
-		fmt.Fprintf(b, "\n---\n<sub>Commit `%s` · plan: %s · [RexiO Niuna](https://niuna.rexio.pro) — AI code review, শুধু comment করে; কখনো approve বা changes request করে না।</sub>\n",
+		fmt.Fprintf(b, "\n---\n<sub>Commit `%s` · plan: %s · [RexiO Niuna](https://niuna.rexio.pro) — AI code review; approve, fix, আর merge শুধু repository-তে enable করা থাকলেই করে।</sub>\n",
 			sha, plan)
 	} else {
-		fmt.Fprintf(b, "\n---\n<sub>Commit `%s` · plan: %s · [RexiO Niuna](https://niuna.rexio.pro) — AI code review that only comments; it never approves or requests changes.</sub>\n",
+		fmt.Fprintf(b, "\n---\n<sub>Commit `%s` · plan: %s · [RexiO Niuna](https://niuna.rexio.pro) — AI code review; it approves, fixes, or merges only when the repository owner enables it.</sub>\n",
 			sha, plan)
 	}
 }

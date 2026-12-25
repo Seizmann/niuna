@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -28,11 +29,40 @@ type Context struct {
 	Language             string
 	IgnorePaths          []string
 	CustomInstructions   string
+	// Autonomy boundaries (2026-12-25): per-repository opt-in
+	// toggles, all default false. AutoApprove/AutoMerge additionally
+	// require Plan == "paid" at action time.
+	AutoFix     bool
+	AutoApprove bool
+	AutoMerge   bool
 	// Prior review state (zero when never reviewed).
 	LastReviewedSHA  string
 	SummaryCommentID int64
 	ReviewStatus     string
+	// Finding counts of the latest completed review (of
+	// LastReviewedSHA) and auto-fix state for this PR.
+	CriticalCount   int
+	WarningCount    int
+	SuggestionCount int
+	FixAttempts     int
+	LastFixSHA      string
 }
+
+// FindingCounts is one completed review's severity tally. Counts are
+// stored as metadata; finding bodies never are.
+type FindingCounts struct {
+	Critical   int
+	Warning    int
+	Suggestion int
+}
+
+// Clean reports whether the review has no Critical or Warning
+// findings (suggestions do not block approve/merge).
+func (c FindingCounts) Clean() bool { return c.Critical == 0 && c.Warning == 0 }
+
+// MaxFixAttempts is the hard per-PR auto-fix cap (also a schema
+// check constraint on reviews.fix_attempts).
+const MaxFixAttempts = 3
 
 // ModelConfig is one llm_models row: an OpenAI-compatible provider
 // endpoint + model for a tier. APIKeyEncrypted is AES-256-GCM
@@ -92,9 +122,23 @@ type Store interface {
 	LoadModels(ctx context.Context, tier string) ([]ModelConfig, error)
 	MarkRunning(ctx context.Context, c Context, prNumber int, headSHA string) error
 	// MarkCompleted finalizes usage; claimToken must own a pending
-	// command claim (empty for automatic reviews, which insert the
-	// completed row directly and never touch a pending claim).
-	MarkCompleted(ctx context.Context, c Context, prNumber int, headSHA string, summaryCommentID int64, usageKind, deliveryID, modelName, claimToken string) error
+	// command claim. counts records the review's finding tally for
+	// autonomy decisions; nil preserves the stored counts (partial-
+	// failure recovery, where the tally is unknown).
+	MarkCompleted(ctx context.Context, c Context, prNumber int, headSHA string, summaryCommentID int64, usageKind, deliveryID, modelName, claimToken string, counts *FindingCounts) error
+	// ReserveFixAttempt atomically consumes one auto-fix attempt for
+	// the PR, reporting false when the cap of MaxFixAttempts is
+	// already reached.
+	ReserveFixAttempt(ctx context.Context, c Context, prNumber int, headSHA string) (attempt int, allowed bool, err error)
+	// RecordFixCommit stores the Niuna fix commit SHA for loop
+	// prevention and partial-failure recovery.
+	RecordFixCommit(ctx context.Context, c Context, prNumber int, fixSHA string) error
+	// EnqueueAutonomyJob enqueues an autonomy_fix/autonomy_merge job
+	// with an IDs-only payload and a dedupe key.
+	EnqueueAutonomyJob(ctx context.Context, c Context, jobType string, payload map[string]any, dedupeKey string) error
+	// RecordAudit writes one audit_log row for a bot autonomy action
+	// (actor null). Metadata holds counts/SHAs only, never code.
+	RecordAudit(ctx context.Context, action, targetType, targetID string, metadata map[string]any) error
 	MarkSkipped(ctx context.Context, c Context, prNumber int, headSHA string) error
 	MarkFailed(ctx context.Context, c Context, prNumber int, headSHA string) error
 	UsageStatus(ctx context.Context, deliveryID string) (string, error)
@@ -130,14 +174,16 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 		select i.id, i.github_installation_id, i.plan, i.status,
 		       r.id, r.full_name, r.is_active, r.is_enabled,
 		       r.removed_at is not null, r.language, r.ignore_paths,
-		       r.custom_instructions
+		       r.custom_instructions,
+		       r.auto_fix, r.auto_approve, r.auto_merge
 		from public.installations i
 		join public.repositories r on r.installation_id = i.id
 		where i.github_installation_id = $1 and r.github_repo_id = $2`,
 		githubInstallationID, githubRepoID).Scan(
 		&c.InstallationID, &c.GitHubInstallationID, &c.Plan, &c.InstallationStatus,
 		&c.RepositoryID, &c.RepoFullName, &c.RepoActive, &c.RepoEnabled,
-		&c.RepoRemoved, &c.Language, &c.IgnorePaths, &customInstructions)
+		&c.RepoRemoved, &c.Language, &c.IgnorePaths, &customInstructions,
+		&c.AutoFix, &c.AutoApprove, &c.AutoMerge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Context{}, ErrUnknownContext
 	}
@@ -149,11 +195,16 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 	}
 	var lastSHA *string
 	var commentID *int64
+	var lastFixSHA *string
 	err = s.pool.QueryRow(ctx, `
-		select last_reviewed_sha, summary_comment_id, status
+		select last_reviewed_sha, summary_comment_id, status,
+		       critical_count, warning_count, suggestion_count,
+		       fix_attempts, last_fix_sha
 		from public.reviews
 		where repository_id = $1 and pr_number = $2`,
-		c.RepositoryID, prNumber).Scan(&lastSHA, &commentID, &c.ReviewStatus)
+		c.RepositoryID, prNumber).Scan(&lastSHA, &commentID, &c.ReviewStatus,
+		&c.CriticalCount, &c.WarningCount, &c.SuggestionCount,
+		&c.FixAttempts, &lastFixSHA)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Context{}, fmt.Errorf("load prior review: %w", err)
 	}
@@ -162,6 +213,9 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 	}
 	if commentID != nil {
 		c.SummaryCommentID = *commentID
+	}
+	if lastFixSHA != nil {
+		c.LastFixSHA = *lastFixSHA
 	}
 	return c, nil
 }
@@ -231,7 +285,7 @@ func (s *DBStore) MarkRunning(ctx context.Context, c Context, prNumber int, head
 // delivery claim into the single completed usage row; for automatic
 // reviews it inserts the completed row directly. Either way the webhook
 // delivery ID makes a retried job never double-count.
-func (s *DBStore) MarkCompleted(ctx context.Context, c Context, prNumber int, headSHA string, summaryCommentID int64, usageKind, deliveryID, modelName, claimToken string) error {
+func (s *DBStore) MarkCompleted(ctx context.Context, c Context, prNumber int, headSHA string, summaryCommentID int64, usageKind, deliveryID, modelName, claimToken string, counts *FindingCounts) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin mark completed: %w", err)
@@ -241,12 +295,18 @@ func (s *DBStore) MarkCompleted(ctx context.Context, c Context, prNumber int, he
 	if summaryCommentID > 0 {
 		commentArg = &summaryCommentID
 	}
+	var critical, warning, suggestion *int
+	if counts != nil {
+		critical, warning, suggestion = &counts.Critical, &counts.Warning,
+			&counts.Suggestion
+	}
 	if _, err := tx.Exec(ctx, `
 		insert into public.reviews
 			(installation_id, repository_id, pr_number, head_sha,
 			 last_reviewed_sha, status, summary_comment_id, last_reviewed_at,
-			 model_name)
-		values ($1, $2, $3, $4, $4, 'completed', $5, now(), $6)
+			 model_name, critical_count, warning_count, suggestion_count)
+		values ($1, $2, $3, $4, $4, 'completed', $5, now(), $6,
+		        coalesce($7, 0), coalesce($8, 0), coalesce($9, 0))
 		on conflict (repository_id, pr_number) do update set
 			head_sha = excluded.head_sha,
 			last_reviewed_sha = excluded.head_sha,
@@ -254,9 +314,12 @@ func (s *DBStore) MarkCompleted(ctx context.Context, c Context, prNumber int, he
 			summary_comment_id = coalesce(excluded.summary_comment_id,
 				public.reviews.summary_comment_id),
 			last_reviewed_at = now(),
-			model_name = excluded.model_name`,
+			model_name = excluded.model_name,
+			critical_count = coalesce($7, public.reviews.critical_count),
+			warning_count = coalesce($8, public.reviews.warning_count),
+			suggestion_count = coalesce($9, public.reviews.suggestion_count)`,
 		c.InstallationID, c.RepositoryID, prNumber, headSHA, commentArg,
-		nullableString(modelName)); err != nil {
+		nullableString(modelName), critical, warning, suggestion); err != nil {
 		return fmt.Errorf("mark review completed: %w", err)
 	}
 	var deliveryArg *string
@@ -534,6 +597,82 @@ func (s *DBStore) FinalizeUsage(ctx context.Context, _ Context, _ int, _, delive
 	}
 	if err != nil {
 		return fmt.Errorf("finalize command usage event: %w", err)
+	}
+	return nil
+}
+
+// ReserveFixAttempt atomically increments reviews.fix_attempts when
+// below the cap, creating the review row when needed. Concurrent fix
+// flows cannot exceed MaxFixAttempts: the update only matches rows
+// under the cap, and the schema check is the backstop.
+func (s *DBStore) ReserveFixAttempt(ctx context.Context, c Context, prNumber int, headSHA string) (int, bool, error) {
+	var attempt int
+	err := s.pool.QueryRow(ctx, `
+		insert into public.reviews
+			(installation_id, repository_id, pr_number, head_sha,
+			 status, fix_attempts)
+		values ($1, $2, $3, $4, 'running', 1)
+		on conflict (repository_id, pr_number) do update set
+			fix_attempts = public.reviews.fix_attempts + 1
+		where public.reviews.fix_attempts < $5
+		returning fix_attempts`,
+		c.InstallationID, c.RepositoryID, prNumber, headSHA,
+		MaxFixAttempts).Scan(&attempt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return MaxFixAttempts, false, nil
+	}
+	if err != nil {
+		return 0, false, fmt.Errorf("reserve fix attempt: %w", err)
+	}
+	return attempt, true, nil
+}
+
+// RecordFixCommit stores the fix commit SHA on the review row.
+func (s *DBStore) RecordFixCommit(ctx context.Context, c Context, prNumber int, fixSHA string) error {
+	if _, err := s.pool.Exec(ctx, `
+		update public.reviews set last_fix_sha = $3, head_sha = $3
+		where repository_id = $1 and pr_number = $2`,
+		c.RepositoryID, prNumber, fixSHA); err != nil {
+		return fmt.Errorf("record fix commit: %w", err)
+	}
+	return nil
+}
+
+// EnqueueAutonomyJob inserts one autonomy job with delivery-style
+// dedupe. Payloads carry IDs only (validated by size here, matching
+// the schema cap).
+func (s *DBStore) EnqueueAutonomyJob(ctx context.Context, c Context, jobType string, payload map[string]any, dedupeKey string) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("marshal autonomy job payload: %w", err)
+	}
+	if len(raw) > 8192 {
+		return fmt.Errorf("autonomy job payload too large")
+	}
+	if _, err := s.pool.Exec(ctx, `
+		insert into public.jobs
+			(type, installation_id, repository_id, payload, dedupe_key)
+		values ($1, $2, $3, $4::jsonb, $5)
+		on conflict (dedupe_key) do nothing`,
+		jobType, c.InstallationID, c.RepositoryID, string(raw),
+		dedupeKey); err != nil {
+		return fmt.Errorf("enqueue autonomy job: %w", err)
+	}
+	return nil
+}
+
+// RecordAudit writes one audit_log row for a bot autonomy action.
+func (s *DBStore) RecordAudit(ctx context.Context, action, targetType, targetID string, metadata map[string]any) error {
+	raw, err := json.Marshal(metadata)
+	if err != nil {
+		return fmt.Errorf("marshal audit metadata: %w", err)
+	}
+	if _, err := s.pool.Exec(ctx, `
+		insert into public.audit_log
+			(actor_user_id, action, target_type, target_id, metadata)
+		values (null, $1, $2, $3, $4::jsonb)`,
+		action, targetType, targetID, string(raw)); err != nil {
+		return fmt.Errorf("record audit: %w", err)
 	}
 	return nil
 }

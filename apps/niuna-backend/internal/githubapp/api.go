@@ -41,6 +41,15 @@ func IsValidation(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity
 }
 
+// IsMethodNotAllowed reports whether err is a GitHub 405. The merge
+// endpoint answers 405 when a PR is not mergeable (branch protection
+// requirements unmet, conflicts, or checks still required).
+func IsMethodNotAllowed(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) &&
+		apiErr.StatusCode == http.StatusMethodNotAllowed
+}
+
 // IsForbidden reports whether err is a GitHub 403 (access revoked or
 // rate limited; the message distinguishes them).
 func IsForbidden(err error) bool {
