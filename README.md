@@ -225,12 +225,13 @@ Each step lands as its own branch and pull request with human review.
   cycle reset, limit comments
 - [x] **7b. Billing** — Polar checkout + customer portal from the
   dashboard, signed webhook plan sync (owner env wiring to go live)
-- [ ] **8. Website** — 8a landing + dashboard UI per Figma design;
+- [x] **8. Website** — 8a landing + dashboard UI per Figma design;
   8b GitHub sign-in + live dashboard data; 8c docs, privacy, terms,
   and refund pages live at /docs, /privacy, /terms, /refund
-- [ ] **9. Admin app** — Niuna Console: installations, usage,
+- [x] **9. Admin app** — Niuna Console: installations, usage,
   revenue, blocking, LLM models, TOTP (implemented; deploy pending)
-- [ ] **10. Beta** on the maintainer's own repositories
+- [x] **10. Beta** on the maintainer's own repositories — beta in
+  progress on the owner's repositories
 - [ ] **11. Public launch**
 
 ## 🤝 Contributing

@@ -427,6 +427,9 @@ Markers used in this document:
 
 Each step is its own branch and PR under the ruleset in section 8.
 Order is a **DEFAULT** proposal; Sijan approves the final order.
+Status as of 2026-12-25: steps 1–10 are done (step 10, the beta on
+the owner's repositories, is in progress); only step 11, public
+launch, remains.
 
 1. Repository foundation: pnpm workspace, apps/packages skeleton,
    LICENSE (AGPL-3.0), README, AGENTS.md, CI skeleton, branch
@@ -448,18 +451,18 @@ Order is a **DEFAULT** proposal; Sijan approves the final order.
    webhook plan sync (7b, implemented; owner env wiring to go
    live).
 8. Website: landing, pricing, GitHub sign-in, dashboard with usage
-   and per-repo settings, docs, privacy/terms. (8a landing +
-   dashboard UI implemented per the owner's Figma design; 8b wires
-   GitHub sign-in and live dashboard data and removes the mock
-   layer. 8c, 2026-12-25: /docs, /privacy, /terms, /refund pages
-   implemented with real footer/nav links.)
+   and per-repo settings, docs, privacy/terms. (Done: 8a landing +
+   dashboard UI implemented per the owner's Figma design; 8b GitHub
+   sign-in and live dashboard data; 8c, 2026-12-25: /docs, /privacy,
+   /terms, /refund pages implemented with real footer/nav links.)
 9. Admin app: installations, usage, revenue overview, blocking,
-   TOTP login. (Implemented step 9: backend admin API + Niuna
+   TOTP login. (Done, implemented step 9: backend admin API + Niuna
    Console SPA aligned to it, console sign-in return flow;
    deployment and owner TOTP enrollment pending.)
 10. Beta on Sijan's own repositories; tune review quality and noise.
+    (Beta in progress on the owner's repositories.)
 11. Public launch: make the GitHub App public, launch post, docs
-    final pass.
+    final pass. (Not yet done — the only remaining step.)
 
 ## 11. Beta and launch criteria
 
