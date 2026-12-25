@@ -191,7 +191,8 @@ Each step lands as its own branch and pull request with human review.
   cycle reset, limit comments
 - [ ] **7b. Billing** — paid plan with the chosen payment provider
 - [ ] **8. Website** — 8a landing + dashboard UI per Figma design;
-  8b GitHub sign-in + live dashboard data; docs, privacy/terms still to come
+  8b GitHub sign-in + live dashboard data; 8c docs, privacy, terms,
+  and refund pages live at /docs, /privacy, /terms, /refund
 - [ ] **9. Admin app** — installations, usage, revenue/cost, blocking
 - [ ] **10. Beta** on the maintainer's own repositories
 - [ ] **11. Public launch**

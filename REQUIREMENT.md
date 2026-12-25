@@ -81,7 +81,10 @@ Markers used in this document:
 - **DEFAULT** No free trial and no annual plan in v1.
 - **DEFAULT** Cancellation keeps the paid plan until the end of the
   paid cycle, then the installation falls back to free limits.
-- **OPEN** Refund policy wording for the website.
+- **DECISION** (Sijan, 2026-12-25) Refund policy published at
+  /refund: cancel anytime, full refund of a charge on request within
+  14 days (once per customer), later renewal charges discretionary;
+  Polar processes refunds.
 
 ### Limit counting
 
@@ -263,8 +266,9 @@ Markers used in this document:
   settings, privacy, FAQ.
 - **DEFAULT** Privacy policy and terms pages exist before public
   launch, including disclosure that diffs are sent to an LLM provider
-  for processing and are not stored by us.
-- **OPEN** Support email/channel shown on the website.
+  for processing and are not stored by us. (Delivered 2026-12-25:
+  /docs, /privacy, /terms, /refund are live with the support email
+  shown on each.)
 
 ## 6. Admin — niuna-admin
 
@@ -396,7 +400,8 @@ Order is a **DEFAULT** proposal; Sijan approves the final order.
    and per-repo settings, docs, privacy/terms. (8a landing +
    dashboard UI implemented per the owner's Figma design; 8b wires
    GitHub sign-in and live dashboard data and removes the mock
-   layer. Docs and privacy/terms pages are still to come.)
+   layer. 8c, 2026-12-25: /docs, /privacy, /terms, /refund pages
+   implemented with real footer/nav links.)
 9. Admin app: installations, usage, revenue/cost overview, blocking,
    TOTP login.
 10. Beta on Sijan's own repositories; tune review quality and noise.
@@ -422,8 +427,12 @@ Order is a **DEFAULT** proposal; Sijan approves the final order.
 3. Who implements the code (deferred by Sijan).
 4. GitHub name availability for "RexiO Niuna", and fallback if taken.
 5. Bot avatar/logo and visual identity.
-6. Support email/channel.
-7. Refund policy wording.
+6. Support email/channel: support@rexio.pro (decided 2026-12-25,
+   shown on docs and legal pages).
+7. Refund policy wording: published at /refund — cancellation any
+   time, full refund of a charge on request within 14 days (once per
+   customer), later renewals discretionary, Polar processes refunds
+   (decided 2026-12-25).
 8. Beta repositories.
 9. Later: GitHub Marketplace listing, self-hosting offer, annual
    plan, free trial.
