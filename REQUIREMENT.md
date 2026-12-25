@@ -433,9 +433,12 @@ Markers used in this document:
 
 ## 6. Admin — niuna-admin
 
-- **DECISION** A separate admin app in v1: React + Vite SPA at
-  https://niuna-admin.rexio.pro, hosted on Vercel, like VaboBD's
-  admin.
+- **DECISION** A separate admin app in v1: React + Vite SPA hosted
+  on Vercel, like VaboBD's admin. **DECISION** (Sijan, 2026-12-25)
+  The console origin is private: it is not published anywhere in
+  this public repository (docs, code defaults, or tests) and is
+  configured only through the `CONSOLE_ORIGIN` server environment
+  variable, with no committed default.
 - **DEFAULT** Admin features: user/installation list, plan and usage
   overview, revenue and LLM cost overview, ability to block an
   abusive installation, model configuration view.
@@ -451,8 +454,10 @@ Markers used in this document:
     summary, LLM model CRUD/reorder with write-only API keys, and
     an audit log written in the same transaction as each mutation.
     Console sign-in returns via the exact allowlisted
-    `return_to=/console` to the console origin (`CONSOLE_ORIGIN`,
-    default `https://niuna-admin.rexio.pro`). Granting `is_admin`
+    `return_to=/console` to the console origin configured by
+    `CONSOLE_ORIGIN` in the server environment (no committed
+    default; unset disables console CORS and the `/console`
+    redirect). Granting `is_admin`
     is a manual database action; there is no API for it. The API
     reports no LLM-cost figures, so the console shows revenue,
     Polar fee and payout estimates only — no fabricated cost data.

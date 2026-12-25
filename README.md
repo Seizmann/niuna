@@ -167,7 +167,7 @@ assets/
 | --- | --- | --- |
 | Website & dashboard | Next.js | `niuna.rexio.pro` (Vercel) |
 | Backend API | Go | `niuna-api.rexio.pro` (maintainer's home server) |
-| Admin panel | React + Vite SPA | `niuna-admin.rexio.pro` (Vercel) |
+| Admin panel | React + Vite SPA | Private origin (Vercel; not published) |
 | Database | Supabase Postgres | Metadata only |
 | Models | Database-configured | Priority-ordered models per tier with fallback; economical for free, stronger for paid |
 
@@ -217,12 +217,15 @@ secrets in the frontend.
 Deploy notes:
 
 - **Vercel**: separate project, root directory `apps/niuna-admin`,
-  domain `niuna-admin.rexio.pro`, env `VITE_API_BASE_URL`
+  on a private domain that is deliberately not published in this
+  repository, env `VITE_API_BASE_URL`
   (production: `https://niuna-api.rexio.pro`).
-- **Backend**: `CONSOLE_ORIGIN` is optional and defaults to
-  `https://niuna-admin.rexio.pro`; sign-in from the console uses
-  `return_to=/console`, which the backend allowlists exactly and
-  redirects back to the console origin after GitHub login.
+- **Backend**: set `CONSOLE_ORIGIN` to the console origin in the
+  server environment only — there is no committed default, and
+  without it console CORS and the console sign-in redirect stay
+  disabled. Sign-in from the console uses `return_to=/console`,
+  which the backend allowlists exactly and redirects back to the
+  configured console origin after GitHub login.
 - **Granting admin** is a manual database action by the owner
   (there is deliberately no API for it), after signing in once so
   the user row exists:

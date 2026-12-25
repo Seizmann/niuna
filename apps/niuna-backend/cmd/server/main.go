@@ -152,12 +152,16 @@ func run() error {
 		logger.Warn("github dashboard sign-in not configured; " +
 			"set GITHUB_OAUTH_CLIENT_ID and GITHUB_OAUTH_CLIENT_SECRET to enable it")
 	}
-	// Website + console origins (step 9). Both are configurable
-	// (WEB_BASE_URL / CONSOLE_ORIGIN) with production defaults; the
-	// production origins stay allowlisted either way.
-	allowedOrigins := []string{
-		cfg.WebBaseURL, "https://niuna.rexio.pro",
-		cfg.ConsoleOrigin, "https://niuna-admin.rexio.pro",
+	// Website + console origins (step 9). The website origin is
+	// public and stays allowlisted; the console origin is private,
+	// has no committed default, and is allowlisted only when the
+	// owner sets CONSOLE_ORIGIN in the server environment.
+	allowedOrigins := []string{cfg.WebBaseURL, "https://niuna.rexio.pro"}
+	if cfg.ConsoleOrigin != "" {
+		allowedOrigins = append(allowedOrigins, cfg.ConsoleOrigin)
+	} else if cfg.IsProduction() {
+		logger.Warn("CONSOLE_ORIGIN is not set; console CORS and " +
+			"the /console sign-in redirect are disabled")
 	}
 	if !cfg.IsProduction() {
 		allowedOrigins = append(allowedOrigins,

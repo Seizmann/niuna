@@ -93,11 +93,13 @@ see [`apps/niuna-backend/README.md`](../niuna-backend/README.md)
 
 ## 🚀 Deployment
 
-Vercel, separate project, root directory `apps/niuna-admin`, domain
-`niuna-admin.rexio.pro`, env `VITE_API_BASE_URL` only — no secrets
-on Vercel. The backend's optional `CONSOLE_ORIGIN` defaults to the
-console domain; sign-in uses an allowlisted `return_to=/console`
-redirect, so there is no open-redirect surface.
+Vercel, separate project, root directory `apps/niuna-admin`, on a
+private domain that is deliberately not published in this
+repository, env `VITE_API_BASE_URL` only — no secrets on Vercel.
+The backend's `CONSOLE_ORIGIN` must be set to the console origin in
+the server environment (no committed default); sign-in uses an
+allowlisted `return_to=/console` redirect, so there is no
+open-redirect surface.
 
 ## 📄 License
 

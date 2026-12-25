@@ -608,16 +608,19 @@ the env values are set, billing endpoints answer
 
 ## Admin console API (step 9)
 
-`/api/v1/admin/*` serves the niuna-admin SPA
-(`https://niuna-admin.rexio.pro`, allowlisted for CORS/CSRF like the
-website origin, plus `http://localhost:5173` outside production).
+`/api/v1/admin/*` serves the niuna-admin SPA (private origin,
+allowlisted for CORS/CSRF like the website origin once configured,
+plus `http://localhost:5173` outside production).
 Authorization layers on the dashboard session: no session → `401`,
 signed in but `users.is_admin` is false → `403 forbidden`, and once
 the admin has TOTP enabled, a session without a live elevation →
 `403` with error code `totp_required` so the SPA can prompt for a
 code. Mutations keep the `X-Niuna-Request: 1` CSRF rule. The only
-console-related setting is the optional `CONSOLE_ORIGIN` (default
-`https://niuna-admin.rexio.pro`): console sign-in passes the exact
+console-related setting is `CONSOLE_ORIGIN`, set only in the server
+environment — the console origin is not published in this public
+repository and has no committed default; unset, console CORS and
+the `/console` sign-in redirect stay disabled and a warning is
+logged in production. Console sign-in passes the exact
 allowlisted `return_to=/console` to
 `GET /api/v1/auth/github/start`, and the callback redirects to the
 console origin (failures return there with `?auth_error=…`); every

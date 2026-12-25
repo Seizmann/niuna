@@ -266,8 +266,9 @@ type Options struct {
 	WebBaseURL string
 	APIBaseURL string
 	// ConsoleOrigin is the admin SPA origin; the exact
-	// return_to=/console sign-in flow redirects here. Empty means
-	// the production console origin.
+	// return_to=/console sign-in flow redirects here. It is private
+	// configuration with no committed default: empty disables the
+	// /console redirect (fail closed to the website dashboard).
 	ConsoleOrigin string
 	// CookieDomain scopes auth cookies when set (e.g. ".rexio.pro").
 	CookieDomain string
@@ -328,9 +329,6 @@ func New(opts Options) http.Handler {
 		now = time.Now
 	}
 	consoleOrigin := strings.TrimSuffix(opts.ConsoleOrigin, "/")
-	if consoleOrigin == "" {
-		consoleOrigin = "https://niuna-admin.rexio.pro"
-	}
 	h := &handler{
 		store:          opts.Store,
 		github:         opts.GitHub,

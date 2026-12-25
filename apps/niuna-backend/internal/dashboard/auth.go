@@ -34,8 +34,13 @@ func validReturnTo(path string) bool {
 // target. Only the exact "/console" value crosses to the console
 // origin; every other allowlisted path stays on the website.
 func (h *handler) postLoginRedirect(returnTo string) string {
-	if returnTo == "/console" {
+	if returnTo == "/console" && h.consoleOrigin != "" {
 		return h.consoleOrigin + "/"
+	}
+	if returnTo == "/console" {
+		// Console origin not configured: fail closed to the
+		// website dashboard instead of redirecting anywhere else.
+		return h.webBaseURL + "/dashboard"
 	}
 	return h.webBaseURL + returnTo
 }
@@ -60,6 +65,10 @@ func (h *handler) authStart(w http.ResponseWriter, r *http.Request) {
 	if !validReturnTo(returnTo) {
 		writeError(w, http.StatusBadRequest, "invalid_return_to",
 			"return_to must be a dashboard path or /console")
+		return
+	}
+	if returnTo == "/console" && h.consoleOrigin == "" {
+		writeNotConfigured(w)
 		return
 	}
 	state, err := randomToken()
@@ -97,7 +106,7 @@ func (h *handler) authCallback(w http.ResponseWriter, r *http.Request) {
 
 	fail := func(code string) {
 		target := h.webBaseURL + "/dashboard?auth_error=" + url.QueryEscape(code)
-		if returnTo == "/console" {
+		if returnTo == "/console" && h.consoleOrigin != "" {
 			target = h.consoleOrigin + "/?auth_error=" + url.QueryEscape(code)
 		}
 		http.Redirect(w, r, target, http.StatusFound)

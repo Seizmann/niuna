@@ -359,7 +359,7 @@ func adminHandler(t *testing.T, admin *fakeAdminStore) (http.Handler, *secretbox
 		SecretBox:      box,
 		WebBaseURL:     "https://niuna.rexio.pro",
 		APIBaseURL:     "https://niuna-api.rexio.pro",
-		AllowedOrigins: []string{"https://niuna-admin.rexio.pro"},
+		AllowedOrigins: []string{"https://console.example.com"},
 		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Now:            func() time.Time { return adminTestNow },
 	})
@@ -368,7 +368,7 @@ func adminHandler(t *testing.T, admin *fakeAdminStore) (http.Handler, *secretbox
 
 func adminAuthed(req *http.Request) {
 	req.AddCookie(&http.Cookie{Name: SessionCookieName, Value: "good-token"})
-	req.Header.Set("Origin", "https://niuna-admin.rexio.pro")
+	req.Header.Set("Origin", "https://console.example.com")
 }
 
 func adminMutate(req *http.Request) {
