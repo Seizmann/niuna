@@ -34,6 +34,18 @@ export function LogoMark({ size = 30 }: { size?: number }) {
   );
 }
 
+/**
+ * Niuna wordmark (owner-chosen W4): Fraunces serif "Niuna" with an
+ * emerald period. Copy and titles keep the "RexiO Niuna" product name.
+ */
+export function Wordmark() {
+  return (
+    <span className="wordmark" aria-hidden="true">
+      Niuna<span className="wordmark-dot">.</span>
+    </span>
+  );
+}
+
 // ---------------------------------------------------------------------
 // Vector icons (stroke style, currentColor)
 // ---------------------------------------------------------------------

@@ -151,7 +151,9 @@ packages/
   config/          Shared TypeScript configuration
 assets/
   hero.svg         Animated README banner
-  niuna-avatar.png Bot avatar (512×512)
+  niuna-avatar.png Bot avatar (512×512, transparent corners)
+  niuna-lockup-*.png / niuna-wordmark-*.png
+                   Wordmark lockups, dark/light, transparent
 ```
 
 | Piece | Stack | Home |
@@ -314,7 +316,10 @@ service must offer its source to its users.
 ---
 
 <p align="center">
-  <img src="assets/niuna-avatar.png" alt="RexiO Niuna avatar" width="72"><br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/niuna-lockup-dark.png">
+    <img src="assets/niuna-lockup-light.png" alt="Niuna" width="220">
+  </picture><br>
   <strong>RexiO Niuna</strong> — built by
   <a href="https://github.com/SpritexAI">SpritexAI</a>
 </p>

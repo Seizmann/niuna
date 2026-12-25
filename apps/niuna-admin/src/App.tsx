@@ -6,6 +6,7 @@ import {
   DigitBoxes,
   Icon,
   LogoMark,
+  Wordmark,
   ToastProvider,
   useToast,
 } from "./components/ui";
@@ -269,7 +270,7 @@ function Console() {
           <LogoMark size={30} />
           {!collapsed && (
             <div className="brand-text">
-              <b>RexiO Niuna</b>
+              <b><Wordmark /></b>
               <span>Console</span>
             </div>
           )}
@@ -455,7 +456,7 @@ function GateCard({ children }: { children: React.ReactNode }) {
       <div className="gate-card">
         <div className="gate-brand">
           <LogoMark size={34} />
-          <b>RexiO Niuna</b>
+          <b><Wordmark /></b>
         </div>
         <span className="chip chip-owner-only">Owner only</span>
         {children}
