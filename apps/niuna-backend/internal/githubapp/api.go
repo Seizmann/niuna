@@ -63,6 +63,21 @@ type PullRequest struct {
 	HeadRef   string
 	BaseSHA   string
 	BaseRef   string
+	// HeadRepoFullName is empty when the head repository was deleted.
+	// A head repo different from the base repo means a fork PR, which
+	// auto-fix must never push to (autonomy boundaries, 2026-12-25).
+	HeadRepoFullName string
+	HeadRepoFork     bool
+	BaseRepoFullName string
+	MergeableState   string
+}
+
+// IsFork reports whether the PR head lives in a different repository
+// than the base (or the head repository is gone, which fails closed).
+func (pr PullRequest) IsFork() bool {
+	return pr.HeadRepoFork || pr.HeadRepoFullName == "" ||
+		(pr.BaseRepoFullName != "" &&
+			!strings.EqualFold(pr.HeadRepoFullName, pr.BaseRepoFullName))
 }
 
 // PRFile is one changed file with its unified-diff patch (empty for
@@ -187,26 +202,43 @@ func (c *Client) GetPullRequest(ctx context.Context, installationID int64, repoF
 			Login string `json:"login"`
 			Type  string `json:"type"`
 		} `json:"user"`
-		Head struct {
-			SHA string `json:"sha"`
-			Ref string `json:"ref"`
+		MergeableState string `json:"mergeable_state"`
+		Head           struct {
+			SHA  string `json:"sha"`
+			Ref  string `json:"ref"`
+			Repo *struct {
+				FullName string `json:"full_name"`
+				Fork     bool   `json:"fork"`
+			} `json:"repo"`
 		} `json:"head"`
 		Base struct {
-			SHA string `json:"sha"`
-			Ref string `json:"ref"`
+			SHA  string `json:"sha"`
+			Ref  string `json:"ref"`
+			Repo *struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
 		} `json:"base"`
 	}
 	path := fmt.Sprintf("%s/pulls/%d", repoPath(repoFullName), number)
 	if err := c.do(ctx, installationID, "get pull request", http.MethodGet, path, nil, &raw); err != nil {
 		return PullRequest{}, err
 	}
-	return PullRequest{
+	pr := PullRequest{
 		Number: raw.Number, State: raw.State, Draft: raw.Draft, Merged: raw.Merged,
 		Title: raw.Title, Body: raw.Body,
 		Author: raw.User.Login, AuthorBot: raw.User.Type == "Bot",
 		HeadSHA: raw.Head.SHA, HeadRef: raw.Head.Ref,
 		BaseSHA: raw.Base.SHA, BaseRef: raw.Base.Ref,
-	}, nil
+		MergeableState: raw.MergeableState,
+	}
+	if raw.Head.Repo != nil {
+		pr.HeadRepoFullName = raw.Head.Repo.FullName
+		pr.HeadRepoFork = raw.Head.Repo.Fork
+	}
+	if raw.Base.Repo != nil {
+		pr.BaseRepoFullName = raw.Base.Repo.FullName
+	}
+	return pr, nil
 }
 
 type prFileJSON struct {
@@ -423,8 +455,9 @@ func (c *Client) RepositoryPermission(ctx context.Context, installationID int64,
 }
 
 // CreateReview submits one review with inline comments. The event is
-// always COMMENT: the bot never approves and never requests changes
-// (REQUIREMENT.md section 1, DECISION). A 422 means at least one inline
+// always COMMENT: review findings never request changes, and approval
+// is a separate opt-in autonomy action (CreateApprovalReview). A 422
+// means at least one inline
 // comment anchor is outside the diff; callers drop inline comments and
 // keep the summary.
 func (c *Client) CreateReview(ctx context.Context, installationID int64, repoFullName string, number int, commitSHA string, comments []InlineComment) error {

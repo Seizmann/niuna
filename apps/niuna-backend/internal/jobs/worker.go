@@ -125,7 +125,8 @@ func (w *Worker) tryClaim(ctx context.Context, sem chan struct{}, wg *sync.WaitG
 // handlerTypes returns the registered job types in stable order.
 func (w *Worker) handlerTypes() []string {
 	types := make([]string, 0, len(w.handlers))
-	for _, typ := range []string{TypeAutoReview, TypeIncrementalReview, TypeCommand, TypeLimitComment} {
+	for _, typ := range []string{TypeAutoReview, TypeIncrementalReview, TypeCommand, TypeLimitComment,
+		TypeAutonomyFix, TypeAutonomyMerge} {
 		if _, ok := w.handlers[typ]; ok {
 			types = append(types, typ)
 		}

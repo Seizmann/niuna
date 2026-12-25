@@ -26,6 +26,11 @@ const (
 	TypeIncrementalReview = "incremental_review"
 	TypeCommand           = "command"
 	TypeLimitComment      = "limit_comment"
+	// Autonomy boundaries (owner decisions, 2026-12-25): one fix flow
+	// after a review with findings, and merge re-evaluation when
+	// checks or approvals change.
+	TypeAutonomyFix   = "autonomy_fix"
+	TypeAutonomyMerge = "autonomy_merge"
 )
 
 // MaxPayloadBytes mirrors the schema cap: pg_column_size(payload) <= 8192.
@@ -67,7 +72,8 @@ type EnqueueParams struct {
 // ValidType reports whether t is a known job type.
 func ValidType(t string) bool {
 	switch t {
-	case TypeAutoReview, TypeIncrementalReview, TypeCommand, TypeLimitComment:
+	case TypeAutoReview, TypeIncrementalReview, TypeCommand, TypeLimitComment,
+		TypeAutonomyFix, TypeAutonomyMerge:
 		return true
 	}
 	return false
