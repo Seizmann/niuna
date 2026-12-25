@@ -250,7 +250,13 @@ func TestCommandCommentAndPermissionEndpoints(t *testing.T) {
 func TestHasStarredPagination(t *testing.T) {
 	var serverURL string
 	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/repos/Seizmann/niuna/installation": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"id":99}`))
+		},
 		"/repos/Seizmann/niuna/stargazers": func(w http.ResponseWriter, r *http.Request) {
+			if !strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") {
+				t.Errorf("stargazers must use the trial repo installation token")
+			}
 			if r.URL.Query().Get("per_page") != "100" {
 				t.Errorf("per_page = %q, want 100", r.URL.Query().Get("per_page"))
 			}
@@ -266,11 +272,11 @@ func TestHasStarredPagination(t *testing.T) {
 		},
 	})
 	serverURL = client.baseURL
-	starred, err := client.HasStarred(context.Background(), 99, "Seizmann/niuna", 1001)
+	starred, err := client.HasStarred(context.Background(), "Seizmann/niuna", 1001, "octo")
 	if err != nil || !starred {
 		t.Fatalf("match on page 2: starred=%v err=%v", starred, err)
 	}
-	starred, err = client.HasStarred(context.Background(), 99, "Seizmann/niuna", 4242)
+	starred, err = client.HasStarred(context.Background(), "Seizmann/niuna", 4242, "octo")
 	if err != nil || starred {
 		t.Fatalf("no match: starred=%v err=%v", starred, err)
 	}
@@ -279,6 +285,9 @@ func TestHasStarredPagination(t *testing.T) {
 func TestHasStarredPageCap(t *testing.T) {
 	var serverURL string
 	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/repos/Seizmann/niuna/installation": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"id":99}`))
+		},
 		"/repos/Seizmann/niuna/stargazers": func(w http.ResponseWriter, r *http.Request) {
 			page := 1
 			_, _ = fmt.Sscanf(r.URL.Query().Get("page"), "%d", &page)
@@ -289,8 +298,71 @@ func TestHasStarredPageCap(t *testing.T) {
 		},
 	})
 	serverURL = client.baseURL
-	_, err := client.HasStarred(context.Background(), 99, "Seizmann/niuna", 1001)
+	_, err := client.HasStarred(context.Background(), "Seizmann/niuna", 1001, "")
 	if err == nil || !strings.Contains(err.Error(), "cannot verify star") {
 		t.Fatalf("page cap error = %v", err)
+	}
+}
+
+// TestHasStarredFallsBackToPublicList is the rexioai regression: the
+// claimant's installation does not cover Seizmann/niuna, so the
+// installation path is rejected (403) and verification must succeed
+// through the public starred list instead of erroring.
+func TestHasStarredFallsBackToPublicList(t *testing.T) {
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/repos/Seizmann/niuna/installation": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"id":99}`))
+		},
+		"/repos/Seizmann/niuna/stargazers": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(
+				`{"message":"Resource not accessible by integration"}`))
+		},
+		"/users/octo/starred": func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "" {
+				t.Errorf("public starred list must be unauthenticated")
+			}
+			_, _ = w.Write([]byte(
+				`[{"full_name":"someone/else"},{"full_name":"Seizmann/niuna"}]`))
+		},
+	})
+	starred, err := client.HasStarred(context.Background(),
+		"Seizmann/niuna", 1001, "octo")
+	if err != nil || !starred {
+		t.Fatalf("public fallback: starred=%v err=%v", starred, err)
+	}
+}
+
+func TestHasStarredPublicNotStarred(t *testing.T) {
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/repos/Seizmann/niuna/installation": func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"message":"Not Found"}`))
+		},
+		"/users/octo/starred": func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`[{"full_name":"someone/else"}]`))
+		},
+	})
+	starred, err := client.HasStarred(context.Background(),
+		"Seizmann/niuna", 1001, "octo")
+	if err != nil || starred {
+		t.Fatalf("not starred: starred=%v err=%v", starred, err)
+	}
+}
+
+func TestHasStarredRateLimited(t *testing.T) {
+	rateLimited := func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(
+			`{"message":"API rate limit exceeded for user ID 1."}`))
+	}
+	client := fakeGitHub(t, map[string]http.HandlerFunc{
+		"/repos/Seizmann/niuna/installation": rateLimited,
+		"/users/octo/starred":                rateLimited,
+	})
+	_, err := client.HasStarred(context.Background(),
+		"Seizmann/niuna", 1001, "octo")
+	if !IsRateLimited(err) {
+		t.Fatalf("rate limit error = %v, want IsRateLimited", err)
 	}
 }

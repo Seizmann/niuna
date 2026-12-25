@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,7 +20,7 @@ func trialHandler(store *fakeStore, starred bool, calls *int) http.Handler {
 		WebBaseURL:     "https://niuna.rexio.pro",
 		APIBaseURL:     "https://niuna-api.rexio.pro",
 		AllowedOrigins: []string{"https://niuna.rexio.pro"},
-		StarCheck: func(_ context.Context, _, githubUserID int64) (bool, error) {
+		StarCheck: func(_ context.Context, githubUserID int64, _ string) (bool, error) {
 			if calls != nil {
 				*calls++
 			}
@@ -140,5 +141,30 @@ func TestTrialDisplayInBillingAndOverview(t *testing.T) {
 	if trial["eligible"] != true || trial["active"] != false ||
 		trial["claimed_at"] != nil || trial["days_left"] != float64(0) {
 		t.Fatalf("eligible trial block: %v", trial)
+	}
+}
+
+// TestClaimTrialVerificationFailureIsRetryable: a GitHub-side
+// verification failure (rate limit, outage) answers a clear
+// retryable 503, never a bare internal error.
+func TestClaimTrialVerificationFailureIsRetryable(t *testing.T) {
+	h := New(Options{
+		Store:          newFakeStore(),
+		AuthConfigured: true,
+		WebBaseURL:     "https://niuna.rexio.pro",
+		APIBaseURL:     "https://niuna-api.rexio.pro",
+		AllowedOrigins: []string{"https://niuna.rexio.pro"},
+		StarCheck: func(_ context.Context, _ int64, _ string) (bool, error) {
+			return false, errors.New("list stargazers: github returned 403: API rate limit exceeded")
+		},
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now: func() time.Time {
+			return time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+		},
+	})
+	code, body := claimRequest(t, h, "/api/v1/billing/trial/claim")
+	if code != http.StatusServiceUnavailable ||
+		body["error"] != "star_verification_failed" {
+		t.Fatalf("verification failure: %d %v", code, body)
 	}
 }

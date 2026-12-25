@@ -205,14 +205,16 @@ func run() error {
 	} else {
 		polarWebhook = billing.NewWebhookHandler(cfg.PolarWebhookSecret, nil, logger)
 	}
-	// Star-trial verification reuses the GitHub App client
-	// (installation token + stargazers pagination). Unconfigured
-	// GitHub App: the claim route answers 503.
-	var starCheck func(ctx context.Context, githubInstallationID, githubUserID int64) (bool, error)
+	// Star-trial verification reuses the GitHub App client. It must
+	// not use the claimant's installation token (scoped to their
+	// repositories, so the trial repository is inaccessible); see
+	// githubapp.Client.HasStarred. Unconfigured GitHub App: the
+	// claim route answers 503.
+	var starCheck func(ctx context.Context, githubUserID int64, login string) (bool, error)
 	if ghClient != nil {
-		starCheck = func(ctx context.Context, githubInstallationID, githubUserID int64) (bool, error) {
-			return ghClient.HasStarred(ctx, githubInstallationID,
-				dashboard.TrialRepoFullName, githubUserID)
+		starCheck = func(ctx context.Context, githubUserID int64, login string) (bool, error) {
+			return ghClient.HasStarred(ctx, dashboard.TrialRepoFullName,
+				githubUserID, login)
 		}
 	}
 	dashboardAPI := dashboard.New(dashboard.Options{

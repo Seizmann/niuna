@@ -154,12 +154,22 @@ Markers used in this document:
   `days_left`) on overview and billing.
 - **DECISION** Claim flow: `POST /api/v1/billing/trial/claim`
   (session + CSRF, installation resolved like checkout). The
-  backend verifies the star server-side by paginating
-  `GET /repos/Seizmann/niuna/stargazers?per_page=100` with the
-  installation token, matching the session user's numeric GitHub
-  ID (never login), capped at 50 pages, cached 60 seconds per
-  user (positive and negative — a user who stars right after a
-  failed claim may wait out the cache). Not starred:
+  backend verifies the star server-side. The claimant's own
+  installation token must not be used (scoped to their
+  repositories; `Seizmann/niuna` is inaccessible, GitHub 403 —
+  the first non-owner claim failed this way). Verification
+  paginates `GET /repos/Seizmann/niuna/stargazers?per_page=100`
+  with the token of the installation covering `Seizmann/niuna`
+  itself (resolved via `GET /repos/Seizmann/niuna/installation`
+  with the app JWT), matching the session user's numeric GitHub
+  ID, capped at 50 pages; if that path is unavailable it falls
+  back to the public `GET /users/{login}/starred` list (the
+  stargazers endpoint requires authentication). Cached 60
+  seconds per user (positive and negative — a user who stars
+  right after a failed claim may wait out the cache). GitHub-side
+  verification failures answer a retryable
+  `503 {"error":"star_verification_failed"}`, never a bare
+  internal error. Not starred:
   `403 {"error":"star_required","repo_url":"https://github.com/Seizmann/niuna"}`.
   Success: `200 {"trial":{"claimed_at":…,"ends_at":…,"active":true,"days_left":7}}`
   via one atomic conditional update (race-safe).

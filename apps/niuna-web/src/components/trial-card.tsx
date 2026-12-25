@@ -60,6 +60,14 @@ export function TrialCard({
       } else if (err instanceof ApiError && err.code === "trial_already_claimed") {
         setMessage({ kind: "warn", text: "This trial has already been claimed." });
         onClaimed(false);
+      } else if (
+        err instanceof ApiError &&
+        err.code === "star_verification_failed"
+      ) {
+        setMessage({
+          kind: "warn",
+          text: "We couldn't verify your star on GitHub right now — please retry in a minute.",
+        });
       } else if (err instanceof ApiError && err.code === "already_paid") {
         setMessage({ kind: "ok", text: "You're already on Pro — no trial needed." });
         onClaimed(false);

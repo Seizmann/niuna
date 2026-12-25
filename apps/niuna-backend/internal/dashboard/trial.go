@@ -71,10 +71,15 @@ func (h *handler) claimTrial(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	user := userFrom(r.Context())
-	starred, err := h.hasStarred(r.Context(),
-		installation.GitHubInstallationID, user.GitHubUserID)
+	starred, err := h.hasStarred(r.Context(), user.GitHubUserID, user.Login)
 	if err != nil {
-		h.writeInternal(w, "verify repository star", err)
+		// GitHub-side verification failures (rate limit, API
+		// outage, incomplete scan) are expected, retryable
+		// outcomes — never a bare internal error.
+		h.logger.Error("verify repository star", "error", err)
+		writeTrialError(w, http.StatusServiceUnavailable,
+			"star_verification_failed",
+			"could not verify your star on GitHub right now; please retry in a minute")
 		return
 	}
 	if !starred {
@@ -108,7 +113,7 @@ func (h *handler) claimTrial(w http.ResponseWriter, r *http.Request) {
 // ID, positive and negative results) before calling the injected
 // stargazer verification.
 func (h *handler) hasStarred(ctx context.Context,
-	githubInstallationID, githubUserID int64) (bool, error) {
+	githubUserID int64, login string) (bool, error) {
 	now := h.now()
 	h.starCacheMu.Lock()
 	if entry, ok := h.starCache[githubUserID]; ok && now.Before(entry.expiresAt) {
@@ -117,7 +122,7 @@ func (h *handler) hasStarred(ctx context.Context,
 	}
 	h.starCacheMu.Unlock()
 
-	starred, err := h.starCheck(ctx, githubInstallationID, githubUserID)
+	starred, err := h.starCheck(ctx, githubUserID, login)
 	if err != nil {
 		return false, err
 	}
