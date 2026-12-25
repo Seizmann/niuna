@@ -288,10 +288,11 @@ func (s *AdminDBStore) ListInstallations(ctx context.Context, f AdminListFilter)
 			  or i.github_installation_id::text = $%d)`,
 			len(args)-1, len(args))
 	}
-	if f.Plan == "paid" {
+	switch f.Plan {
+	case "paid":
 		// Effective plan: stored paid or an active star trial.
 		where = append(where, "(i.plan = 'paid' or i.trial_ends_at > now())")
-	} else if f.Plan == "free" {
+	case "free":
 		where = append(where,
 			"(i.plan = 'free' and (i.trial_ends_at is null or i.trial_ends_at <= now()))")
 	}
@@ -378,8 +379,8 @@ func (s *AdminDBStore) InstallationDetail(ctx context.Context, id string, now ti
 		excludeStart, excludeEnd = inst.TrialClaimedAt, inst.TrialEndsAt
 	}
 	if err := s.pool.QueryRow(ctx, `
-		select count(*) filter (where completed_at >= $2
-		                          and completed_at < $3
+		select count(*) filter (where created_at >= $2
+		                          and created_at < $3
 		                          and ($5::timestamptz is null
 		                               or created_at < $5
 		                               or created_at >= $6)),

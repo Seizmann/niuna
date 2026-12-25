@@ -281,7 +281,7 @@ func TestHasStarredPageCap(t *testing.T) {
 	client := fakeGitHub(t, map[string]http.HandlerFunc{
 		"/repos/Seizmann/niuna/stargazers": func(w http.ResponseWriter, r *http.Request) {
 			page := 1
-			fmt.Sscanf(r.URL.Query().Get("page"), "%d", &page)
+			_, _ = fmt.Sscanf(r.URL.Query().Get("page"), "%d", &page)
 			w.Header().Set("Link", fmt.Sprintf(
 				`<%s/repos/Seizmann/niuna/stargazers?per_page=100&page=%d>; rel="next"`,
 				serverURL, page+1))

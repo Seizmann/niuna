@@ -187,8 +187,10 @@ func (s *DBStore) ListUserInstallations(ctx context.Context, userID string) ([]I
 func (s *DBStore) UsageCount(ctx context.Context, installationID string,
 	start, end time.Time, excludeStart, excludeEnd *time.Time) (int, error) {
 	var used int
-	// Completed usage only: pending claims are reservations, not
-	// counted reviews (step 7a semantics). Rows created inside the
+	// Completed usage only, counted by claim time (created_at)
+	// to match ClaimUsage: a review claimed before the trial but
+	// completed during it does not consume trial quota. Pending
+	// claims are reservations, not counted reviews. Rows created inside the
 	// star-trial window are excluded when excludeStart/excludeEnd
 	// are set, matching ClaimUsage: trial usage never eats the
 	// free allowance.
@@ -196,7 +198,7 @@ func (s *DBStore) UsageCount(ctx context.Context, installationID string,
 		select count(*) from public.usage_events
 		where installation_id = $1
 		  and status = 'completed'
-		  and completed_at >= $2 and completed_at < $3
+		  and created_at >= $2 and created_at < $3
 		  and ($4::timestamptz is null
 		       or created_at < $4 or created_at >= $5)`,
 		installationID, start, end, excludeStart, excludeEnd).Scan(&used)

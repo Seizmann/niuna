@@ -470,8 +470,10 @@ func (s *DBStore) ClaimUsage(ctx context.Context, c Context, prNumber int, usage
 	ownPending := err == nil && ownStatus == UsagePending
 
 	if !ownPending {
-		// Completed usage in the window plus live pending claims
-		// (reservations). When excludeTrial is set, rows created
+		// Completed usage claimed in the window (created_at is
+		// claim time, so a review claimed before the trial but
+		// completed during it never consumes trial quota) plus
+		// live pending claims (reservations). When excludeTrial is set, rows created
 		// inside the trial window never count (trial usage must not
 		// eat the free allowance); created_at is the claim time, so
 		// a review claimed during the trial and completed after
@@ -486,7 +488,7 @@ func (s *DBStore) ClaimUsage(ctx context.Context, c Context, prNumber int, usage
 			select count(*) from public.usage_events
 			where installation_id = $1
 			  and ((status = 'completed'
-			        and completed_at >= $2 and completed_at < $3)
+			        and created_at >= $2 and created_at < $3)
 			       or (status = 'pending' and claim_expires_at > now()))
 			  and ($4::timestamptz is null
 			       or created_at < $4 or created_at >= $5)`,
