@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="assets/hero.svg" alt="RexiO Niuna — AI code review for pull requests" width="100%">
+  <img src="assets/hero.svg" alt="RexiO Niuna — autonomous GitHub agent that reviews, fixes, approves and merges pull requests within boundaries you define" width="100%">
 </p>
 
 <p align="center">
-  <strong>An AI code-review bot for GitHub pull requests.</strong><br>
+  <strong>An autonomous GitHub agent for pull requests.</strong><br>
   Niuna reviews every pull request automatically and posts a summary plus
   inline comments with severity levels. It only comments by default;
   per-repository opt-in toggles can let it fix, approve, or merge within

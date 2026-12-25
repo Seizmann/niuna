@@ -166,8 +166,8 @@ metadata and dashboard settings only.
 
 App auth (`internal/githubapp`): RS256 app JWTs (`iss` = app ID),
 installation access-token exchange with an in-memory cache, and the
-product API client (PR/files/compare, summary comments, COMMENT-only
-reviews, check runs).
+product API client (PR/files/compare, summary/status comments, reviews and approvals,
+fix commits, merges, check runs).
 
 ### Registering the GitHub App (owner checklist)
 
