@@ -222,3 +222,44 @@ Can be defaults in REQUIREMENT.md, confirm later:
     installation token, matched by numeric GitHub user ID,
     cached 60 seconds per user (positive and negative).
     (2026-12-25)
+
+## Decided by Sijan — animated status comments (2026-12-25)
+
+59. **One animated status comment per PR**: like CodeRabbit, Niuna
+    posts its status comment immediately when a PR opens (and on new
+    commits / review commands) with an animated "review in progress"
+    banner, before any model work. The final review edits that same
+    comment in place — never a duplicate summary. Transitions:
+    reviewing → reviewed → fixing → fixed → reviewing …, with a
+    failed state when work cannot complete, and approve/merge
+    outcomes appended as a status line on the reviewed summary. The
+    status comment is the existing summary comment (same stored ID,
+    adopted by marker/legacy heading, recreated if deleted); a short
+    database claim serializes create-or-edit so concurrent triggers
+    cannot create two. (2026-12-25)
+60. **Animated banner on every Niuna comment**: every comment header
+    (summary/status, inline, summary/explain/help/status replies,
+    limit/upgrade, fix, approval) carries the animated Niuna banner —
+    B2 bubble icon + "Niuna." Fraunces wordmark with emerald period
+    on the dark brand background. Assets are self-contained SMIL
+    animated SVGs in `assets/` (`niuna-banner.svg`,
+    `niuna-status-{reviewing,fixing,done,failed}.svg`, each <6 KB,
+    no scripts or external references), referenced via
+    raw.githubusercontent.com pinned to `main`, so they render in any
+    installed repository including forks. They only resolve once
+    merged to main; alt text shows until then. (2026-12-25)
+61. **Auto-fix is never silent**: a silent background fix once raced
+    a human fix and merge. The status comment flips to the animated
+    "fix in progress" banner when the automatic fix is enqueued and
+    again when the fix flow starts — always before model/commit
+    work — and is edited with the result (commit link, attempt
+    count) or the reason no fix was committed (no safe fix,
+    permission, head moved, cap, limit, toggle turned off). The fix
+    result no longer posts a separate comment. (2026-12-25)
+62. **Failure state supersedes "no error comment"**: because the
+    status comment already exists, a failed review/fix/command flips
+    it to the failed banner with a retry note instead of leaving it
+    on "in progress" forever. Usage still never counts for failed
+    work, and in-progress bodies carry no delivery marker so
+    partial-failure recovery can never mistake them for final
+    output. (2026-12-25)

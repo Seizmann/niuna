@@ -226,9 +226,19 @@ func fixStatusMarker(kind string) string {
 
 // runFix executes one fix flow for trigger "auto" or "command". The
 // caller has loaded context and the PR (and, for commands, verified
-// authorization). Eligibility failures post a status comment for
+// authorization). Eligibility failures post a reply comment for
 // commands and stay silent for automatic fixes, except the
-// permission and attempt-cap explanations, which post once per PR.
+// attempt-cap explanation, which posts once per PR.
+//
+// A fix is never silent (owner decision, 2026-12-25): once the flow
+// is admitted, the PR's one status comment flips to the animated
+// "fix in progress" banner BEFORE any model or commit work — a
+// silent background fix once raced a human fix and merge — and the
+// same comment is edited with the result (commit link and attempt,
+// or why no fix was committed) when the flow ends. Automatic fixes
+// are announced even earlier, when the fix job is enqueued after the
+// review; if the announced fix then cannot run, the status comment
+// is flipped to the explanation instead of staying on "fixing".
 func (e *Engine) runFix(ctx context.Context, payload jobPayload, rctx Context, pr githubapp.PullRequest, trigger string) error {
 	installationID := payload.GitHubInstallationID
 	repo := rctx.RepoFullName
@@ -246,7 +256,7 @@ func (e *Engine) runFix(ctx context.Context, payload jobPayload, rctx Context, p
 		_, err := e.upsertCommandComment(ctx, installationID, repo,
 			pr.Number, "status:fix", payload.DeliveryID,
 			commandMarker("status:fix")+"\n"+fixStatusMarker(kind)+
-				"\n## 🐾 RexiO Niuna\n\n"+body+"\n")
+				"\n"+bannerHeader(BannerHeader)+"## RexiO Niuna\n\n"+body+"\n")
 		if err != nil && (githubapp.IsNotFound(err) ||
 			githubapp.IsForbidden(err)) {
 			return nil
@@ -254,24 +264,52 @@ func (e *Engine) runFix(ctx context.Context, payload jobPayload, rctx Context, p
 		return err
 	}
 
+	// announced reports whether the status comment already shows
+	// "fix in progress" for this PR (posted when the automatic fix
+	// was enqueued). An announced fix that cannot run must flip the
+	// comment to the explanation; an unannounced automatic skip
+	// stays silent as before.
+	// The head guard keeps a stale fix job from overwriting a newer
+	// state: only the fix announced for this head may flip it.
+	announced := rctx.StatusState == StatusFixing &&
+		(rctx.StatusHeadSHA == "" || rctx.StatusHeadSHA == pr.HeadSHA ||
+			(payload.HeadSHA != "" && rctx.StatusHeadSHA == payload.HeadSHA))
+	abandon := func(kind, body string) error {
+		if command {
+			return status(kind, body)
+		}
+		if announced {
+			return e.fixOutcome(ctx, rctx, pr, kind, StatusFailed, body)
+		}
+		log.Info("auto-fix skipped", "reason", kind)
+		return nil
+	}
+
 	if !rctx.AutoFix {
-		return status("disabled",
+		return abandon("disabled",
 			"Auto-fix is not enabled for this repository, so no fix was "+
 				"committed. A repository owner can enable **auto-fix** "+
 				"for this repository in the [RexiO Niuna dashboard]"+
 				"(https://niuna.rexio.pro), then run `@rexio-niuna fix` again.")
 	}
 	if pr.State != "open" || pr.Draft || pr.AuthorBot {
-		return status("not-eligible",
+		return abandon("not-eligible",
 			"This pull request cannot be auto-fixed (it is closed, a "+
 				"draft, or bot-authored).")
 	}
 	if pr.IsFork() {
-		return status("fork",
+		return abandon("fork",
 			"Auto-fix never pushes to fork pull requests, so no fix "+
 				"was committed. The review findings still apply.")
 	}
 	if rctx.FixAttempts >= MaxFixAttempts {
+		if announced && !command {
+			return e.fixOutcome(ctx, rctx, pr, "cap", StatusFailed,
+				fmt.Sprintf("Auto-fix has reached its limit of %d attempts on "+
+					"this pull request, so no further fix commits will be "+
+					"made. The remaining findings need a human fix.",
+					MaxFixAttempts))
+		}
 		return e.fixCapReached(ctx, payload, rctx, pr, command)
 	}
 	// Partial-failure recovery: this delivery's summary is already
@@ -288,11 +326,24 @@ func (e *Engine) runFix(ctx context.Context, payload jobPayload, rctx Context, p
 	}
 	if payload.HeadSHA != "" && pr.HeadSHA != payload.HeadSHA {
 		if rctx.LastFixSHA != "" && pr.HeadSHA == rctx.LastFixSHA {
+			// The fix commit landed but the fixed comment may not
+			// have (partial failure). Post it now so the status
+			// comment never stays on "fixing" for a landed fix.
+			if cerr := e.postFixedComment(ctx, payload, rctx, pr, pr.HeadSHA,
+				"Applied fixes for the review findings.", nil,
+				rctx.FixAttempts); cerr != nil {
+				log.Warn("post recovered fixed comment failed", "error", cerr)
+			}
 			return e.finalizeFixUsage(ctx, payload, rctx, trigger)
 		}
 		if !command {
 			// Head moved since the review that triggered this fix;
 			// the new head gets its own review (and fix decision).
+			if announced {
+				return e.fixOutcome(ctx, rctx, pr, "head-moved", StatusFailed,
+					"The pull request head changed before the fix started, "+
+						"so no fix was committed. The new head will be reviewed.")
+			}
 			log.Info("auto-fix skipped: head moved",
 				"expected", payload.HeadSHA, "head", pr.HeadSHA)
 			return nil
@@ -304,6 +355,12 @@ func (e *Engine) runFix(ctx context.Context, payload jobPayload, rctx Context, p
 	claim, err := e.Store.ClaimUsage(ctx, rctx, pr.Number,
 		fixUsageKind(trigger), payload.DeliveryID)
 	if limitErr, ok := AsLimitReached(err); ok {
+		if announced {
+			_ = e.fixOutcome(ctx, rctx, pr, "limit", StatusFailed,
+				"The review limit for this cycle has been reached, so "+
+					"the announced fix was not committed. See the limit "+
+					"comment on this pull request for the reset date.")
+		}
 		return e.postUsageLimitComment(ctx, rctx, payload, limitErr)
 	}
 	if err != nil {
@@ -323,12 +380,34 @@ func (e *Engine) runFix(ctx context.Context, payload jobPayload, rctx Context, p
 		}
 	}()
 
+	// Never silent: flip the status comment to "fix in progress"
+	// before any diff/model/commit work. A transient posting failure
+	// retries the job instead of fixing in the background unseen;
+	// only a permanent commenting refusal (access revoked) proceeds,
+	// because the commit attempt will surface that itself.
+	fixingBody := RenderStatusComment(StatusCommentInput{
+		Language: rctx.Language, State: StatusFixing,
+		HeadSHA: pr.HeadSHA, Plan: rctx.Plan,
+	})
+	if _, err := e.upsertStatusComment(ctx, rctx, installationID, repo,
+		pr.Number, pr.HeadSHA, StatusFixing, fixingBody, true); err != nil {
+		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
+			log.Warn("fixing status not postable; fix continues", "error", err)
+		} else {
+			return err
+		}
+	}
+
 	files, err := e.GitHub.ListPullRequestFiles(ctx, installationID, repo,
 		pr.Number)
 	if err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
+			e.postFailedStatus(ctx, rctx, installationID, repo, pr,
+				diffInaccessibleDetail(rctx.Language))
 			return nil
 		}
+		e.postFailedStatus(ctx, rctx, installationID, repo, pr,
+			retryDetail(rctx.Language))
 		return err
 	}
 	diff := PrepareDiff(files, rctx.IgnorePaths)
@@ -362,7 +441,7 @@ func (e *Engine) runFix(ctx context.Context, payload jobPayload, rctx Context, p
 		total += len(content)
 	}
 	if len(order) == 0 {
-		return status("no-eligible-files",
+		return e.fixOutcome(ctx, rctx, pr, "no-eligible-files", StatusReviewed,
 			"None of the changed files can be auto-fixed safely "+
 				"(workflow, secret, generated, binary, or oversized "+
 				"files are never rewritten), so no fix was committed.")
@@ -375,10 +454,12 @@ func (e *Engine) runFix(ctx context.Context, payload jobPayload, rctx Context, p
 			return ParseFixResult(raw, contents)
 		})
 	if err != nil {
+		e.postFailedStatus(ctx, rctx, installationID, repo, pr,
+			retryDetail(rctx.Language))
 		return err
 	}
 	if len(result.Edits) == 0 {
-		return status("no-safe-fix",
+		return e.fixOutcome(ctx, rctx, pr, "no-safe-fix", StatusReviewed,
 			"Niuna did not find a critical or warning issue it could "+
 				"fix safely in this change, so no fix was committed.")
 	}
@@ -386,28 +467,34 @@ func (e *Engine) runFix(ctx context.Context, payload jobPayload, rctx Context, p
 	attempt, allowed, err := e.Store.ReserveFixAttempt(ctx, rctx,
 		pr.Number, pr.HeadSHA)
 	if err != nil {
+		e.postFailedStatus(ctx, rctx, installationID, repo, pr,
+			retryDetail(rctx.Language))
 		return err
 	}
 	if !allowed {
-		return e.fixCapReached(ctx, payload, rctx, pr, command)
+		// The cap was reached by a concurrent fix after this flow
+		// announced "fixing": explain on the status comment itself.
+		return e.fixOutcome(ctx, rctx, pr, "cap", StatusFailed,
+			fmt.Sprintf("Auto-fix has reached its limit of %d attempts on "+
+				"this pull request, so no further fix commits will be "+
+				"made. The remaining findings need a human fix.",
+				MaxFixAttempts))
 	}
 
 	commitSHA, err := e.commitFix(ctx, installationID, repo, pr, result)
 	if err != nil {
 		if githubapp.IsForbidden(err) {
 			// Contents write not granted (the App was registered
-			// read-only). Explain once, stop permanently.
-			body := fixStatusMarker("permission") + "\n" +
-				"## 🐾 RexiO Niuna\n\n" +
-				"Auto-fix is enabled, but GitHub refused the fix " +
-				"commit: the RexiO Niuna app does not have **Contents: " +
-				"write** permission on this repository yet. A " +
-				"repository owner needs to approve the updated app " +
-				"permissions in GitHub settings; Niuna will not retry " +
-				"until then.\n"
-			if cerr := e.postLimitCommentOnce(ctx, installationID, repo,
-				pr.Number, fixStatusMarker("permission"), body); cerr != nil {
-				log.Warn("fix permission comment failed", "error", cerr)
+			// read-only). Explain on the status comment (it already
+			// announced "fixing") and stop permanently.
+			if cerr := e.fixOutcome(ctx, rctx, pr, "permission", StatusFailed,
+				"Auto-fix is enabled, but GitHub refused the fix "+
+					"commit: the RexiO Niuna app does not have **Contents: "+
+					"write** permission on this repository yet. A "+
+					"repository owner needs to approve the updated app "+
+					"permissions in GitHub settings; Niuna will not retry "+
+					"until then."); cerr != nil {
+				log.Warn("fix permission status failed", "error", cerr)
 			}
 			e.audit(ctx, "autonomy_fix_permission_denied", rctx, pr,
 				map[string]any{"attempt": attempt})
@@ -418,43 +505,39 @@ func (e *Engine) runFix(ctx context.Context, payload jobPayload, rctx Context, p
 			// update. Never force; the new head re-reviews.
 			log.Info("auto-fix ref update refused; head moved or protected",
 				"error", err)
-			return status("head-moved",
+			return e.fixOutcome(ctx, rctx, pr, "head-moved", StatusFailed,
 				"The pull request head changed while the fix was "+
 					"being prepared, so no fix was committed. Run "+
 					"`@rexio-niuna fix` again on the new head.")
 		}
+		e.postFailedStatus(ctx, rctx, installationID, repo, pr,
+			retryDetail(rctx.Language))
 		return err
 	}
 
 	if err := e.Store.RecordFixCommit(ctx, rctx, pr.Number, commitSHA); err != nil {
-		return err
+		// The commit already landed; recording is loop-prevention
+		// metadata (the re-review payload also suppresses auto-fix).
+		// Never let it hide the landed fix from the status comment.
+		log.Warn("record fix commit failed; fix already landed", "error", err)
 	}
 	e.audit(ctx, "autonomy_fix_committed", rctx, pr, map[string]any{
 		"attempt": attempt, "fix_sha": commitSHA,
 		"files": len(result.Edits), "trigger": trigger,
 	})
 
-	summary := result.Summary
-	if summary == "" {
-		summary = "Applied fixes for the review findings."
-	}
-	var b strings.Builder
-	b.WriteString(commandMarker("fix"))
-	b.WriteString("\n")
-	b.WriteString(deliveryMarker(payload.DeliveryID))
-	b.WriteString("\n## 🐾 RexiO Niuna auto-fix\n\n")
-	fmt.Fprintf(&b, "%s\n\nCommitted `%s` to `%s` (attempt %d of %d):\n",
-		summary, shortSHA(commitSHA), pr.HeadRef, attempt, MaxFixAttempts)
+	fixedFiles := make([]string, 0, len(result.Edits))
 	for _, edit := range result.Edits {
-		fmt.Fprintf(&b, "- `%s`\n", edit.Path)
+		fixedFiles = append(fixedFiles, edit.Path)
 	}
-	b.WriteString("\nNiuna will re-review the new head; auto-fix does not " +
-		"retrigger from its own commit.\n")
-	if _, err := e.GitHub.CreateIssueComment(ctx, installationID, repo,
-		pr.Number, b.String()); err != nil {
+	if err := e.postFixedComment(ctx, payload, rctx, pr, commitSHA,
+		result.Summary, fixedFiles, attempt); err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
-			log.Warn("fix summary comment not postable", "error", err)
+			log.Warn("fixed status comment not postable", "error", err)
 		} else {
+			// Retry: recovery finds the landed commit (last_fix_sha)
+			// or the delivery marker and posts/finalizes without
+			// committing twice.
 			return err
 		}
 	}
@@ -476,10 +559,55 @@ func shortSHA(sha string) string {
 	return sha
 }
 
+// fixOutcome edits the status comment from "fixing" to the outcome
+// explanation (no fix committed). It carries the status and fix-kind
+// markers but deliberately no delivery marker: these outcomes count
+// no usage, and recovery must never finalize usage for them. A
+// transient posting failure is returned so the job retries instead
+// of leaving the comment on "fixing".
+func (e *Engine) fixOutcome(ctx context.Context, rctx Context, pr githubapp.PullRequest, kind, state, detail string) error {
+	bn := rctx.Language == "bn"
+	var b strings.Builder
+	b.WriteString(statusMarker)
+	b.WriteString("\n")
+	b.WriteString(fixStatusMarker(kind))
+	b.WriteString("\n")
+	b.WriteString(bannerHeader(state))
+	if bn {
+		b.WriteString("## RexiO Niuna — auto-fix\n\n")
+	} else {
+		b.WriteString("## RexiO Niuna — auto-fix\n\n")
+	}
+	b.WriteString(detail)
+	b.WriteString("\n")
+	writeCommandFooter(&b, pr.HeadSHA, rctx.Plan, bn)
+	repo := rctx.RepoFullName
+	_, err := e.upsertStatusComment(ctx, rctx, rctx.GitHubInstallationID,
+		repo, pr.Number, pr.HeadSHA, state, b.String(), true)
+	if err != nil && (githubapp.IsNotFound(err) || githubapp.IsForbidden(err)) {
+		e.logger().Warn("fix outcome status not postable",
+			"repo", repo, "pr", pr.Number, "error", err)
+		return nil
+	}
+	return err
+}
+
+// postFixedComment edits the status comment into the fixed result
+// with the commit link and attempt count.
+func (e *Engine) postFixedComment(ctx context.Context, payload jobPayload, rctx Context, pr githubapp.PullRequest, commitSHA, summary string, files []string, attempt int) error {
+	body := RenderFixedComment(rctx.Language, rctx.RepoFullName,
+		pr.HeadRef, commitSHA, summary, files, attempt,
+		payload.DeliveryID, rctx.Plan)
+	_, err := e.upsertStatusComment(ctx, rctx, payload.GitHubInstallationID,
+		rctx.RepoFullName, pr.Number, commitSHA, StatusFixed, body, true)
+	return err
+}
+
 // fixCapReached explains the attempt cap once per PR (both triggers).
 func (e *Engine) fixCapReached(ctx context.Context, payload jobPayload, rctx Context, pr githubapp.PullRequest, command bool) error {
 	body := commandMarker("status:fix") + "\n" +
-		fixStatusMarker("cap") + "\n## 🐾 RexiO Niuna\n\n" +
+		fixStatusMarker("cap") + "\n" + bannerHeader(BannerHeader) +
+		"## RexiO Niuna\n\n" +
 		fmt.Sprintf("Auto-fix has reached its limit of %d attempts on "+
 			"this pull request, so no further fix commits will be "+
 			"made. The remaining findings need a human fix.\n",

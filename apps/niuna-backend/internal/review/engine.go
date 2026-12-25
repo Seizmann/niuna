@@ -282,6 +282,13 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		claim, err := e.Store.ClaimUsage(ctx, rctx, payload.PRNumber,
 			usageKind, payload.DeliveryID)
 		if limitErr, ok := AsLimitReached(err); ok {
+			// Do not leave an earlier trigger's reviewing/fixing
+			// banner up when the limit stops this review.
+			if rctx.StatusState == StatusReviewing ||
+				rctx.StatusState == StatusFixing {
+				e.postFailedStatus(ctx, rctx, installationID, repo, pr,
+					limitDetail(rctx.Language))
+			}
 			return e.postUsageLimitComment(ctx, rctx, payload, limitErr)
 		}
 		if err != nil {
@@ -308,6 +315,14 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 		}()
 	}
 
+	// Animated status comment: flip the PR's one status comment to
+	// "review in progress" immediately — after eligibility, duplicate,
+	// recovery, and limit checks, but before diff/model work — so the
+	// PR shows Niuna is on it within seconds of opening. The final
+	// review edits this same comment. Best-effort (see
+	// postReviewingStatus): the review never waits on it.
+	e.postReviewingStatus(ctx, rctx, installationID, repo, pr)
+
 	incremental := !opts.forceFull && job.Type == jobs.TypeIncrementalReview &&
 		rctx.LastReviewedSHA != "" && rctx.LastReviewedSHA != pr.HeadSHA
 	fallback := false
@@ -330,6 +345,8 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 	if err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("review skipped: diff not accessible", "error", err)
+			e.postFailedStatus(ctx, rctx, installationID, repo, pr,
+				diffInaccessibleDetail(rctx.Language))
 			if opts.command {
 				e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
 			}
@@ -360,6 +377,8 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 	result, model, err := e.runModel(ctx, rctx, pr, diff, incremental)
 	if err != nil {
 		_ = e.Store.MarkFailed(ctx, rctx, payload.PRNumber, pr.HeadSHA)
+		e.postFailedStatus(ctx, rctx, installationID, repo, pr,
+			retryDetail(rctx.Language))
 		e.completeCheck(ctx, log, installationID, repo, checkRun, "neutral",
 			"Review could not complete",
 			"Niuna could not complete this review (model provider error). It will retry automatically; no action is needed.")
@@ -379,6 +398,8 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 				inlinePosted = false
 			} else {
 				_ = e.Store.MarkFailed(ctx, rctx, payload.PRNumber, pr.HeadSHA)
+				e.postFailedStatus(ctx, rctx, installationID, repo, pr,
+					retryDetail(rctx.Language))
 				e.completeCheck(ctx, log, installationID, repo, checkRun, "neutral",
 					"Review could not complete",
 					"Niuna could not post this review. It will retry automatically; no action is needed.")
@@ -395,8 +416,10 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 	}
 	summaryInput.DeliveryID = payload.DeliveryID
 	summary := RenderSummary(summaryInput)
-	commentID, err := e.upsertSummary(ctx, installationID, repo, payload.PRNumber,
-		rctx.SummaryCommentID, summary)
+	// Edit the reviewing status comment into the final review — the
+	// same one comment, never a second summary.
+	commentID, err := e.upsertStatusComment(ctx, rctx, installationID, repo,
+		payload.PRNumber, pr.HeadSHA, StatusReviewed, summary, true)
 	if err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("summary comment not postable; skipping", "error", err)
@@ -602,21 +625,6 @@ func (e *Engine) loadModels(ctx context.Context, tier string) ([]ModelConfig, er
 	e.modelsAt[tier] = time.Now()
 	e.mu.Unlock()
 	return models, nil
-}
-
-// upsertSummary edits the stored summary comment in place, recreating it
-// when it was deleted (404).
-func (e *Engine) upsertSummary(ctx context.Context, installationID int64, repo string, prNumber int, existingID int64, body string) (int64, error) {
-	if existingID > 0 {
-		err := e.GitHub.UpdateIssueComment(ctx, installationID, repo, existingID, body)
-		if err == nil {
-			return existingID, nil
-		}
-		if !githubapp.IsNotFound(err) {
-			return 0, err
-		}
-	}
-	return e.GitHub.CreateIssueComment(ctx, installationID, repo, prNumber, body)
 }
 
 func (e *Engine) completeCheck(ctx context.Context, log *slog.Logger, installationID int64, repo string, checkRun githubapp.CheckRun, conclusion, title, summary string) {

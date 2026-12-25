@@ -66,10 +66,14 @@ func TestCommandSummaryByAuthor(t *testing.T) {
 	if err := engine.HandleCommand(context.Background(), job); err != nil {
 		t.Fatalf("handle: %v", err)
 	}
-	if len(gh.createdBodies) != 1 {
-		t.Fatalf("created %d comments, want 1", len(gh.createdBodies))
+	// One marker comment: created as in-progress, edited into the
+	// final summary.
+	if len(gh.createdBodies) != 1 || len(gh.updatedIDs) != 1 ||
+		!strings.Contains(gh.createdBodies[0], "summarizing") {
+		t.Fatalf("created %d updated %v bodies %v",
+			len(gh.createdBodies), gh.updatedIDs, gh.createdBodies)
 	}
-	body := gh.createdBodies[0]
+	body := gh.existing[0].Body
 	for _, want := range []string{
 		commandMarker(CommandSummary), "RexiO Niuna summary",
 		"Adds a cache layer.", "- src/main.go: cache lookup",
@@ -95,7 +99,7 @@ func TestCommandSummaryByAuthor(t *testing.T) {
 	if err := engine.HandleCommand(context.Background(), job); err != nil {
 		t.Fatalf("handle duplicate delivery: %v", err)
 	}
-	if fake.calls != 1 || len(gh.createdBodies) != 1 || len(gh.updatedIDs) != 0 {
+	if fake.calls != 1 || len(gh.createdBodies) != 1 || len(gh.updatedIDs) != 1 {
 		t.Fatalf("duplicate delivery must skip: calls=%d created=%d updated=%v",
 			fake.calls, len(gh.createdBodies), gh.updatedIDs)
 	}
@@ -109,7 +113,7 @@ func TestCommandSummaryByAuthor(t *testing.T) {
 	if err := engine.HandleCommand(context.Background(), job2); err != nil {
 		t.Fatalf("handle repeat command: %v", err)
 	}
-	if len(gh.createdBodies) != 1 || len(gh.updatedIDs) != 1 {
+	if len(gh.createdBodies) != 1 || len(gh.updatedIDs) != 3 {
 		t.Fatalf("repeat must edit in place: created=%d updated=%v",
 			len(gh.createdBodies), gh.updatedIDs)
 	}
@@ -138,9 +142,9 @@ func TestCommandExplainByCollaboratorWithQuestionAndContext(t *testing.T) {
 	if err := engine.HandleCommand(context.Background(), job); err != nil {
 		t.Fatalf("handle: %v", err)
 	}
-	if len(gh.createdBodies) != 1 ||
-		!strings.Contains(gh.createdBodies[0], commandMarker(CommandExplain)) ||
-		!strings.Contains(gh.createdBodies[0], "Context: `src/main.go` line 2") {
+	if len(gh.createdBodies) != 1 || len(gh.updatedIDs) != 1 ||
+		!strings.Contains(gh.existing[0].Body, commandMarker(CommandExplain)) ||
+		!strings.Contains(gh.existing[0].Body, "Context: `src/main.go` line 2") {
 		t.Fatalf("explain comment wrong: %v", gh.createdBodies)
 	}
 	if len(store.usage) != 1 || !strings.HasPrefix(store.usage[0], "command_explain:") {
@@ -260,8 +264,10 @@ func TestCommandReviewForcesFullReviewSameSHA(t *testing.T) {
 	if fake.calls != 1 || gh.inlineCount != 1 {
 		t.Fatalf("force review calls=%d inline=%d", fake.calls, gh.inlineCount)
 	}
-	if len(gh.updatedIDs) != 1 || gh.updatedIDs[0] != 4242 {
-		t.Fatalf("summary must edit in place: %v", gh.updatedIDs)
+	if len(gh.createdBodies) != 0 || len(gh.updatedIDs) != 2 ||
+		gh.updatedIDs[0] != 4242 || gh.updatedIDs[1] != 4242 {
+		t.Fatalf("status comment must edit in place: created=%d updated=%v",
+			len(gh.createdBodies), gh.updatedIDs)
 	}
 	if store.usageKind != "command_review" {
 		t.Fatalf("usage kind = %q, want command_review", store.usageKind)
@@ -372,7 +378,7 @@ func TestCommandBanglaSummary(t *testing.T) {
 		commandJob(CommandSummary, "sijan", "issue_comment", "delivery-b1")); err != nil {
 		t.Fatalf("handle: %v", err)
 	}
-	body := gh.createdBodies[0]
+	body := gh.existing[0].Body
 	if !strings.Contains(body, "cache যোগ") ||
 		!strings.Contains(body, "enable করা থাকলেই") ||
 		!strings.Contains(body, "[RexiO Niuna](https://niuna.rexio.pro)") {
@@ -404,7 +410,7 @@ func TestCommandDescribeFinalizeFailureRetryDoesNotRepeatWork(t *testing.T) {
 	if err := engine.HandleCommand(context.Background(), job); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
-	if fake.calls != 1 || len(gh.createdBodies) != 1 || len(gh.updatedIDs) != 0 {
+	if fake.calls != 1 || len(gh.createdBodies) != 1 || len(gh.updatedIDs) != 1 {
 		t.Fatalf("retry repeated work: calls=%d created=%d updated=%v",
 			fake.calls, len(gh.createdBodies), gh.updatedIDs)
 	}
@@ -424,18 +430,22 @@ func TestCommandDescribeModelFailureThenRetryCountsOnce(t *testing.T) {
 	if err := engine.HandleCommand(context.Background(), job); err == nil {
 		t.Fatal("model failure must return an error for job retry")
 	}
-	if len(gh.createdBodies) != 0 || len(store.usage) != 0 {
-		t.Fatalf("failed command must not post or count: created=%v usage=%v",
-			gh.createdBodies, store.usage)
+	// The progress comment flips to the failed banner; usage does
+	// not count for the failed command.
+	if len(gh.createdBodies) != 1 || len(store.usage) != 0 ||
+		!strings.Contains(gh.existing[0].Body, "could not finish") {
+		t.Fatalf("failed command state wrong: created=%v usage=%v body=%v",
+			gh.createdBodies, store.usage, gh.existing)
 	}
 	fake.err = nil
 	fake.responses = []string{`{"body":"Explained.","bullets":[]}`}
 	if err := engine.HandleCommand(context.Background(), job); err != nil {
 		t.Fatalf("retry: %v", err)
 	}
-	if len(gh.createdBodies) != 1 || len(store.usage) != 1 {
-		t.Fatalf("after retry created=%d usage=%v, want 1/1",
-			len(gh.createdBodies), store.usage)
+	if len(gh.createdBodies) != 1 || len(store.usage) != 1 ||
+		!strings.Contains(gh.existing[0].Body, "Explained.") {
+		t.Fatalf("after retry created=%d usage=%v body=%v, want 1/1 explained",
+			len(gh.createdBodies), store.usage, gh.existing)
 	}
 }
 

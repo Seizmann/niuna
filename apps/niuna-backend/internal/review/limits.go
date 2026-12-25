@@ -140,7 +140,7 @@ const repoLimitMarker = "<!-- rexio-niuna:limit:repository -->"
 func RenderUsageLimitComment(language string, limitErr *LimitReachedError) string {
 	var b strings.Builder
 	b.WriteString(usageLimitMarker(limitErr.CycleStart))
-	b.WriteString("\n## 🐾 RexiO Niuna\n\n")
+	b.WriteString("\n" + bannerHeader(BannerHeader) + "## RexiO Niuna\n\n")
 	reset := limitErr.CycleEnd.UTC().Format("2 January 2006")
 	if language == "bn" {
 		fmt.Fprintf(&b, "এই cycle-এর review limit শেষ — %s plan-এ প্রতি মাসে %dটা review থাকে। "+
@@ -163,7 +163,7 @@ func RenderUsageLimitComment(language string, limitErr *LimitReachedError) strin
 func RenderRepoLimitComment(language string) string {
 	var b strings.Builder
 	b.WriteString(repoLimitMarker)
-	b.WriteString("\n## 🐾 RexiO Niuna\n\n")
+	b.WriteString("\n" + bannerHeader(BannerHeader) + "## RexiO Niuna\n\n")
 	if language == "bn" {
 		fmt.Fprintf(&b, "এই repository-টা এখন review করা হচ্ছে না — free plan-এ %dটা active repository থাকে, "+
 			"আর সেই slotগুলো অন্য repository ব্যবহার করছে।\n\n"+

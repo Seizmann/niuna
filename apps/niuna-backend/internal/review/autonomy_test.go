@@ -473,16 +473,20 @@ func TestRunFixCommandToggleOffForkCapAndPermission(t *testing.T) {
 	if len(store.usage) != 0 {
 		t.Fatalf("permission failure must not count usage: %v", store.usage)
 	}
+	// The fixing status comment is edited into the permission
+	// explanation — one comment total, never a second one.
 	permissionComments := 0
-	for _, body := range gh.createdBodies {
+	for _, body := range gh.summaryBodies {
 		if strings.Contains(body, "fix-permission") {
 			permissionComments++
 		}
 	}
-	if permissionComments != 1 {
-		t.Fatalf("permission comments = %d, want 1", permissionComments)
+	if permissionComments != 1 || len(gh.createdBodies) != 1 {
+		t.Fatalf("permission explanations = %d created = %d, want 1/1",
+			permissionComments, len(gh.createdBodies))
 	}
-	// A second attempt does not comment again.
+	// A second attempt edits the same status comment again instead
+	// of posting a new permission comment.
 	engine2, gh2, _ := fixSetup(t, rctx, fixResponse)
 	gh2.blobErr = gh.blobErr
 	gh2.existing = gh.existing

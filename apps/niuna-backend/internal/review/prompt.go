@@ -227,8 +227,9 @@ func InlineComments(findings []Finding, language string) []githubapp.InlineComme
 		comments = append(comments, githubapp.InlineComment{
 			Path: finding.Path,
 			Line: finding.Line,
-			Body: fmt.Sprintf("**%s — %s**\n\n%s",
-				severityLabel(finding.Severity, language), finding.Title, finding.Body),
+			Body: BannerMarkdown(BannerHeader, 320) + "\n\n" +
+				fmt.Sprintf("**%s — %s**\n\n%s",
+					severityLabel(finding.Severity, language), finding.Title, finding.Body),
 		})
 	}
 	return comments

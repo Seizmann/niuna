@@ -309,6 +309,30 @@ Markers used in this document:
   - **DEFAULT** Severity levels: Critical, Warning, Suggestion.
   - **DEFAULT** The summary comment is edited in place on re-review
     instead of posting a new summary each time.
+  - **DECISION** (Sijan, 2026-12-25) The summary comment is the PR's
+    one animated status comment: it is posted immediately when work
+    starts (PR open, new commits, review command) with an animated
+    "review in progress" banner, before any model work, and edited
+    in place through every transition — reviewing → reviewed →
+    fixing → fixed → reviewing — with a failed state when work
+    cannot complete and approve/merge outcomes appended as a status
+    line. Never a duplicate summary or a separate fix-result
+    comment. The comment ID/state are stored as metadata
+    (`reviews.status_comment_id`/`status_state`, mirrored to
+    `summary_comment_id`); a short database claim serializes
+    create-or-edit so concurrent triggers cannot create two, a
+    missing ID is adopted by hidden marker (or legacy summary
+    heading), and a deleted comment is recreated. Summary/explain
+    commands likewise flip their marker comment to an in-progress
+    banner before model work.
+  - **DECISION** (Sijan, 2026-12-25) Every Niuna comment header
+    carries the animated Niuna banner (B2 bubble icon + "Niuna."
+    wordmark, emerald on dark): self-contained SMIL animated SVGs
+    in `assets/` (`niuna-banner.svg`,
+    `niuna-status-{reviewing,fixing,done,failed}.svg`), referenced
+    via raw.githubusercontent.com pinned to `main` so they render
+    in any installed repository, including forks. No scripts or
+    external references; banners resolve only once merged to main.
   - **DECISION** (Sijan, 2026-12-24) Public GitHub output (summary
     and inline comments, review body, and check runs) never exposes
     the configured AI model name/ID. The summary footer instead links
@@ -368,6 +392,13 @@ Markers used in this document:
   fix counts as 1 review. Safety bounds: never on fork, draft, or
   bot-authored PRs; at most 3 attempts per PR; Niuna's own fix
   commit re-reviews with auto-fix suppressed, so it cannot loop.
+  - **DECISION** (Sijan, 2026-12-25) Auto-fix is never silent: the
+    status comment flips to the animated "fix in progress" banner
+    when the automatic fix is enqueued and again when the fix flow
+    starts, always before model/commit work, and is edited with the
+    result (commit link, attempt count) or the reason no fix was
+    committed. A silent background fix must never race a human fix
+    and merge again.
 - **DECISION** Auto-approve (Pro only): Niuna approves only when
   the latest completed review has no Critical or Warning findings
   (suggestions do not block).
@@ -382,9 +413,15 @@ Markers used in this document:
 ### Failure behavior
 
 - **DEFAULT** If the model provider fails, the job retries with
-  backoff. If it still fails, the check run completes as neutral and
-  no error comment is posted; usage is not counted for a failed
-  review.
+  backoff and the check run completes as neutral; usage is not
+  counted for a failed review.
+  - **DECISION** (Sijan, 2026-12-25, superseding the earlier "no
+    error comment" default) Because the animated status comment
+    already exists, failed work flips it to the failed banner with
+    a retry note instead of leaving it on "in progress" forever.
+    In-progress bodies carry no delivery marker, so partial-failure
+    recovery can never mistake them for final output or finalize
+    usage for work that did not complete.
 
 ## 5. Website — niuna-web
 

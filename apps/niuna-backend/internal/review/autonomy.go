@@ -144,6 +144,23 @@ func (e *Engine) afterReviewAutonomy(ctx context.Context, rctx Context, payload 
 	if err != nil {
 		e.logger().Warn("enqueue auto-fix failed",
 			"repo", rctx.RepoFullName, "pr", pr.Number, "error", err)
+		return
+	}
+	// Never silent: announce the queued fix on the status comment
+	// right away, so a human does not race it with their own fix
+	// while the job waits in the queue. The fix flow re-posts the
+	// same state when it starts and edits the comment with the
+	// result; if it cannot run, it flips the comment to the
+	// explanation. Best-effort: the fix job itself re-announces.
+	fixingBody := RenderStatusComment(StatusCommentInput{
+		Language: rctx.Language, State: StatusFixing,
+		HeadSHA: pr.HeadSHA, Plan: rctx.Plan,
+	})
+	if _, err := e.upsertStatusComment(ctx, rctx, rctx.GitHubInstallationID,
+		rctx.RepoFullName, pr.Number, pr.HeadSHA, StatusFixing,
+		fixingBody, false); err != nil {
+		e.logger().Warn("announce queued auto-fix failed; fix job will announce",
+			"repo", rctx.RepoFullName, "pr", pr.Number, "error", err)
 	}
 }
 
@@ -161,25 +178,41 @@ func (e *Engine) approvePR(ctx context.Context, rctx Context, pr githubapp.PullR
 	if err != nil {
 		return err
 	}
+	alreadyApproved := false
 	for _, review := range reviews {
 		if review.AuthorBot && review.State == "APPROVED" &&
 			review.CommitID == pr.HeadSHA {
-			return nil // already approved this head
+			alreadyApproved = true
+			break
 		}
 	}
-	body := approveMarker(pr.HeadSHA) + "\n" +
-		"Approved by [RexiO Niuna](https://niuna.rexio.pro): the latest " +
-		"review of this commit found no critical or warning issues, and " +
-		"auto-approve is enabled for this repository.\n"
-	if err := e.GitHub.CreateApprovalReview(ctx, installationID,
-		rctx.RepoFullName, pr.Number, pr.HeadSHA, body); err != nil {
-		return err
+	if !alreadyApproved {
+		body := approveMarker(pr.HeadSHA) + "\n" +
+			bannerHeader(StatusApproved) +
+			"Approved by [RexiO Niuna](https://niuna.rexio.pro): the latest " +
+			"review of this commit found no critical or warning issues, and " +
+			"auto-approve is enabled for this repository.\n"
+		if err := e.GitHub.CreateApprovalReview(ctx, installationID,
+			rctx.RepoFullName, pr.Number, pr.HeadSHA, body); err != nil {
+			return err
+		}
+		e.audit(ctx, "autonomy_approved", rctx, pr, map[string]any{
+			"head_sha": pr.HeadSHA,
+		})
+		e.logger().Info("auto-approved pull request",
+			"repo", rctx.RepoFullName, "pr", pr.Number, "head_sha", pr.HeadSHA)
 	}
-	e.audit(ctx, "autonomy_approved", rctx, pr, map[string]any{
-		"head_sha": pr.HeadSHA,
-	})
-	e.logger().Info("auto-approved pull request",
-		"repo", rctx.RepoFullName, "pr", pr.Number, "head_sha", pr.HeadSHA)
+	// Status line on the one status comment (deduped per head, so a
+	// retry after a partial failure still lands it exactly once).
+	// Best-effort: the approval itself already happened.
+	line := "**Status:** ✅ Approved by [RexiO Niuna](https://niuna.rexio.pro) — " +
+		"the latest review of `" + shortSHA(pr.HeadSHA) + "` found no critical " +
+		"or warning issues, and auto-approve is enabled for this repository."
+	if err := e.appendStatusLine(ctx, rctx, pr, StatusApproved,
+		approveMarker(pr.HeadSHA), line); err != nil {
+		e.logger().Warn("approve status line failed",
+			"repo", rctx.RepoFullName, "pr", pr.Number, "error", err)
+	}
 	return nil
 }
 
@@ -322,18 +355,17 @@ func (e *Engine) evaluateMerge(ctx context.Context, rctx Context, pr githubapp.P
 			githubapp.IsMethodNotAllowed(err) ||
 			githubapp.IsNotFound(err) || isConflict(err) {
 			// Branch protection or a moved head refused the merge.
-			// Report once for this head; never bypass or force.
-			body := mergeRefusedMarker(pr.HeadSHA) + "\n" +
-				"## 🐾 RexiO Niuna\n\n" +
-				"Auto-merge is enabled and every Niuna condition passed " +
-				"(clean review, approval, CI), but GitHub refused the " +
-				"merge — branch protection or a changed head commit is " +
-				"the usual cause. Niuna never bypasses branch " +
-				"protection, so this pull request needs a human to " +
-				"merge it or adjust the protection rules.\n"
-			if cerr := e.postLimitCommentOnce(ctx, installationID, repo,
-				pr.Number, mergeRefusedMarker(pr.HeadSHA), body); cerr != nil {
-				e.logger().Warn("merge refusal comment failed", "error", cerr)
+			// Report once for this head on the status comment;
+			// never bypass or force.
+			line := "**Status:** ⚠️ Auto-merge is enabled and every Niuna " +
+				"condition passed (clean review, approval, CI), but GitHub " +
+				"refused the merge — branch protection or a changed head " +
+				"commit is the usual cause. Niuna never bypasses branch " +
+				"protection, so this pull request needs a human to merge " +
+				"it or adjust the protection rules."
+			if cerr := e.appendStatusLine(ctx, rctx, pr, StatusMergeRefused,
+				mergeRefusedMarker(pr.HeadSHA), line); cerr != nil {
+				e.logger().Warn("merge refusal status line failed", "error", cerr)
 			}
 			e.audit(ctx, "autonomy_merge_refused", rctx, pr,
 				map[string]any{"head_sha": pr.HeadSHA})
@@ -349,6 +381,16 @@ func (e *Engine) evaluateMerge(ctx context.Context, rctx Context, pr githubapp.P
 	})
 	e.logger().Info("auto-merged pull request",
 		"repo", repo, "pr", pr.Number, "head_sha", pr.HeadSHA)
+	// Status line on the one status comment. Best-effort: the merge
+	// already happened and the comment stays editable after merge.
+	line := "**Status:** ✅ Merged by [RexiO Niuna](https://niuna.rexio.pro) — " +
+		"squash merge `" + shortSHA(result.SHA) + "` after a clean review, " +
+		"approval, and passing CI, with auto-merge enabled for this repository."
+	if err := e.appendStatusLine(ctx, rctx, pr, StatusMerged,
+		"<!-- rexio-niuna:autonomy:merged:"+pr.HeadSHA+" -->", line); err != nil {
+		e.logger().Warn("merge status line failed",
+			"repo", repo, "pr", pr.Number, "error", err)
+	}
 	return true, nil
 }
 
