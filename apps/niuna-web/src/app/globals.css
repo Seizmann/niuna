@@ -518,8 +518,10 @@ footer a:hover{color:#fff}
   .table-toolbar{padding:14px}
   .search-box{width:100%}
   .sort-select{margin-left:0}
-  .dash-table{min-width:0}
-  .dash-table .col-hide-mobile{display:none}
+  .dash-table{min-width:0;table-layout:fixed;width:100%}
+  .dash-table .col-hide-mobile,.dash-table .col-chev{display:none}
+  .dash-table th:first-child,.dash-table td:first-child{width:72%}
+  .repo-text{min-width:0}
   .repo-cell b{max-width:180px}
   .review-time{display:none}
   .detail-list>div{grid-template-columns:120px minmax(0,1fr)}
@@ -531,7 +533,7 @@ footer a:hover{color:#fff}
   .bottom-nav a[aria-current="page"]{color:#fff;font-weight:600}
   .bottom-nav a[aria-current="page"] .bottom-nav-icon{background:rgba(16,185,129,.18);color:var(--emerald-bright)}
 }
-@media(max-width:420px){.stat-card{padding:14px}.stat-card .kpi-label{font-size:10px;letter-spacing:.06em}.stat-card .kpi-value{font-size:23px}.stat-card .kpi-sub{font-size:12px}.dash-table td{padding:12px 10px}.dash-pill{padding:3px 8px;font-size:11.5px}.repo-cell b{max-width:132px}}
+@media(max-width:420px){.stat-card{padding:14px}.stat-card .kpi-label{font-size:10px;letter-spacing:.06em}.stat-card .kpi-value{font-size:23px}.stat-card .kpi-sub{font-size:12px}.dash-table td{padding:12px 10px}.dash-pill{padding:3px 8px;font-size:11.5px}.repo-cell b{max-width:100%}}
 @media(prefers-reduced-motion:reduce){
   .dash,.drawer,.toast,.usage-fill,.toggle,.toggle::after{transition:none;animation:none}
   .skeleton-row{animation:none}

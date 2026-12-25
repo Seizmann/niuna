@@ -149,7 +149,7 @@ function DashboardShell({ children }: { children: ReactNode }) {
 
   const accountName = selected?.account_login ?? user?.login ?? "Niuna";
   const accountSub = selected
-    ? `${selected.account_type === "organization" ? "Organization" : "Personal"} · ${planLabel(selected.plan)}`
+    ? `${selected.account_type === "organization" ? "Org" : "Personal"} · ${planLabel(selected.plan)}`
     : "No installation yet";
 
   return (
@@ -229,7 +229,7 @@ function DashboardShell({ children }: { children: ReactNode }) {
                     <b>{installation.account_login}</b>
                     <small>
                       {installation.account_type === "organization"
-                        ? "Organization"
+                        ? "Org"
                         : "Personal"}{" "}
                       · {planLabel(installation.plan)}
                     </small>

@@ -328,7 +328,7 @@ export default function RepositoriesPage() {
                     <th scope="col" className="col-hide-mobile">Language</th>
                     <th scope="col" className="col-hide-mobile">Reviews</th>
                     <th scope="col">Status</th>
-                    <th scope="col" aria-label="Open settings" />
+                    <th scope="col" className="col-chev" aria-label="Open settings" />
                   </tr>
                 </thead>
                 <tbody>
@@ -386,7 +386,7 @@ export default function RepositoriesPage() {
                           {r.active ? "Active" : "Inactive"}
                         </StatusPill>
                       </td>
-                      <td className="row-chev">
+                      <td className="row-chev col-chev">
                         <ChevronRightIcon size={16} />
                       </td>
                     </tr>
