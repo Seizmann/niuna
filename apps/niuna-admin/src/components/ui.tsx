@@ -567,7 +567,13 @@ export function CopyButton({ text, label = "Copy" }: { text: string; label?: str
 }
 
 export function downloadCsv(filename: string, rows: string[][]) {
-  const escape = (cell: string) => `"${cell.replace(/"/g, '""')}"`;
+  // Neutralize spreadsheet formula injection: cells starting with =, +, -,
+  // @ (or tab/CR before them) get a leading apostrophe so spreadsheet apps
+  // treat them as text, then standard CSV quoting applies.
+  const escape = (cell: string) => {
+    const safe = /^[\t\r]*[=+\-@]/.test(cell) ? `'${cell}` : cell;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
   const csv = rows.map((row) => row.map(escape).join(",")).join("\n");
   const url = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   const link = document.createElement("a");
