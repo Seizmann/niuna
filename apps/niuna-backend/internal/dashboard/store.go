@@ -162,7 +162,9 @@ func (s *DBStore) ListUserInstallations(ctx context.Context, userID string) ([]I
 	// installation is a sound ownership link. Uninstalled
 	// installations are never re-linked. Organization installations
 	// still link only through the login refresh, which proves
-	// membership with the user's own token.
+	// membership with the user's own token. Role 'owner' is
+	// definitionally correct here: the select only matches a
+	// personal installation whose account ID is the user's own.
 	if _, err := s.pool.Exec(ctx, `
 		insert into public.user_installations
 		  (user_id, installation_id, github_installation_id,
@@ -178,7 +180,8 @@ func (s *DBStore) ListUserInstallations(ctx context.Context, userID string) ([]I
 		on conflict (user_id, installation_id) do update set
 		  github_installation_id = excluded.github_installation_id,
 		  account_login = excluded.account_login,
-		  account_type = excluded.account_type`, userID); err != nil {
+		  account_type = excluded.account_type,
+		  role = 'owner'`, userID); err != nil {
 		return nil, fmt.Errorf("reconcile personal installation mapping: %w", err)
 	}
 	if _, err := s.pool.Exec(ctx, `
