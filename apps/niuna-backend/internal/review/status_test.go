@@ -539,3 +539,20 @@ func TestStaleAnnouncedFixDoesNotOverwriteNewerHead(t *testing.T) {
 		t.Fatalf("fixOutcome overwrote newer state: %v", gh.summaryBodies)
 	}
 }
+
+// A newer fix announced for a different head also owns the comment:
+// a stale outcome must not overwrite its fixing banner.
+func TestFixOutcomeSkipsNewerFixingHead(t *testing.T) {
+	rctx := baseContext()
+	rctx.AutoFix = true
+	engine, gh, store := fixSetup(t, rctx, fixResponse)
+	store.statusState = StatusFixing
+	store.statusHeadSHA = "2222222222222222222222222222222222222222"
+	if err := engine.fixOutcome(context.Background(), rctx, autonomyPR(),
+		"no-safe-fix", StatusReviewed, "stale outcome"); err != nil {
+		t.Fatalf("fixOutcome: %v", err)
+	}
+	if len(gh.summaryBodies) != 0 {
+		t.Fatalf("fixOutcome overwrote newer fixing banner: %v", gh.summaryBodies)
+	}
+}

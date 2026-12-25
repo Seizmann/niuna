@@ -577,12 +577,21 @@ func (e *Engine) fixOutcome(ctx context.Context, rctx Context, pr githubapp.Pull
 	// If another trigger has moved it on (reviewing/reviewed for a
 	// newer head, or an outcome already landed), that state is the
 	// current truth and this stale outcome is dropped.
-	if fresh, err := e.Store.LoadContext(ctx, rctx.GitHubInstallationID,
-		rctx.GitHubRepositoryID, pr.Number); err == nil &&
-		fresh.StatusState != "" && fresh.StatusState != StatusFixing {
+	// The reload-then-edit window is serialized against other status
+	// transitions by the claim lease inside upsertStatusComment; this
+	// guard only decides whether the outcome is still current.
+	fresh, err := e.Store.LoadContext(ctx, rctx.GitHubInstallationID,
+		rctx.GitHubRepositoryID, pr.Number)
+	if err != nil {
+		e.logger().Warn("fix outcome freshness check failed; proceeding guarded by claim only",
+			"repo", rctx.RepoFullName, "pr", pr.Number, "error", err)
+	} else if fresh.StatusState != "" &&
+		(fresh.StatusState != StatusFixing ||
+			(fresh.StatusHeadSHA != "" && fresh.StatusHeadSHA != pr.HeadSHA)) {
 		e.logger().Info("fix outcome skipped: newer status state owns the comment",
 			"repo", rctx.RepoFullName, "pr", pr.Number,
-			"status_state", fresh.StatusState)
+			"status_state", fresh.StatusState,
+			"status_head_sha", fresh.StatusHeadSHA)
 		return nil
 	}
 	bn := rctx.Language == "bn"
