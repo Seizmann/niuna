@@ -371,3 +371,76 @@ func TestIntegrationStarTrialClaim(t *testing.T) {
 			usedAll, usedAllAfter, usedExcluded, usedExcludedAfter)
 	}
 }
+
+// Regression: fresh account signs in first, then installs the app.
+// The webhook tracks the installation but no user_installations
+// mapping exists (mapping was login-only), so the dashboard kept
+// showing "Install Niuna on GitHub". Listing must self-heal the
+// personal-installation link without a re-login, must not link an
+// uninstalled installation, and must not link an organization
+// installation by account ID alone.
+func TestIntegrationListInstallationsHealsInstallAfterLogin(t *testing.T) {
+	store, pool := testStore(t)
+	ctx := context.Background()
+	userID, installationID, _, githubIDs := seedDashboard(t, pool)
+
+	// No mapping yet: this is the install-after-login state.
+	var mappings int
+	if err := pool.QueryRow(ctx, `
+		select count(*) from public.user_installations
+		where user_id = $1`, userID).Scan(&mappings); err != nil {
+		t.Fatalf("count mappings: %v", err)
+	}
+	if mappings != 0 {
+		t.Fatalf("seed unexpectedly has %d mappings", mappings)
+	}
+
+	installations, err := store.ListUserInstallations(ctx, userID)
+	if err != nil || len(installations) != 1 ||
+		installations[0].ID != installationID ||
+		installations[0].Role != "owner" {
+		t.Fatalf("healed list: %+v err=%v", installations, err)
+	}
+	var ownerID *string
+	if err := pool.QueryRow(ctx, `
+		select owner_user_id from public.installations where id = $1`,
+		installationID).Scan(&ownerID); err != nil {
+		t.Fatalf("load owner: %v", err)
+	}
+	if ownerID == nil || *ownerID != userID {
+		t.Fatalf("owner_user_id = %v, want %s", ownerID, userID)
+	}
+
+	// Uninstalled installations are never re-linked: drop the
+	// mapping, mark uninstalled, and listing stays empty.
+	if _, err := pool.Exec(ctx, `
+		delete from public.user_installations where user_id = $1`,
+		userID); err != nil {
+		t.Fatalf("drop mapping: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		update public.installations
+		set status = 'uninstalled', uninstalled_at = now()
+		where id = $1`, installationID); err != nil {
+		t.Fatalf("mark uninstalled: %v", err)
+	}
+	if list, err := store.ListUserInstallations(ctx, userID); err != nil ||
+		len(list) != 0 {
+		t.Fatalf("uninstalled list: %+v err=%v", list, err)
+	}
+
+	// An organization installation whose account ID equals the
+	// user's GitHub ID must not link by ID alone.
+	if _, err := pool.Exec(ctx, `
+		update public.installations
+		set status = 'active', uninstalled_at = null,
+		    account_type = 'organization'
+		where id = $1`, installationID); err != nil {
+		t.Fatalf("mark organization: %v", err)
+	}
+	_ = githubIDs
+	if list, err := store.ListUserInstallations(ctx, userID); err != nil ||
+		len(list) != 0 {
+		t.Fatalf("organization list: %+v err=%v", list, err)
+	}
+}

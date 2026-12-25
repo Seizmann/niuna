@@ -150,6 +150,48 @@ func (s *DBStore) DeleteSession(ctx context.Context, tokenHash string) error {
 }
 
 func (s *DBStore) ListUserInstallations(ctx context.Context, userID string) ([]Installation, error) {
+	// Self-heal the ownership mapping for the user's personal
+	// installation. The mapping is refreshed from GitHub at login,
+	// but a user who signs in first and installs the app afterwards
+	// (the normal fresh-account flow) would otherwise see "Install
+	// Niuna on GitHub" until they sign out and back in: the webhook
+	// tracks the installation, yet nothing links it to the already
+	// signed-in user. The webhook payload is HMAC-verified and the
+	// user's GitHub ID comes from OAuth, so matching
+	// account_github_id to github_user_id for a personal ('user')
+	// installation is a sound ownership link. Uninstalled
+	// installations are never re-linked. Organization installations
+	// still link only through the login refresh, which proves
+	// membership with the user's own token.
+	if _, err := s.pool.Exec(ctx, `
+		insert into public.user_installations
+		  (user_id, installation_id, github_installation_id,
+		   account_login, account_type, role)
+		select u.id, i.id, i.github_installation_id,
+		       i.account_login, i.account_type, 'owner'
+		from public.users u
+		join public.installations i
+		  on i.account_github_id = u.github_user_id
+		 and i.account_type = 'user'
+		 and i.status <> 'uninstalled'
+		where u.id = $1
+		on conflict (user_id, installation_id) do update set
+		  github_installation_id = excluded.github_installation_id,
+		  account_login = excluded.account_login,
+		  account_type = excluded.account_type,
+		  role = 'owner'`, userID); err != nil {
+		return nil, fmt.Errorf("reconcile personal installation mapping: %w", err)
+	}
+	if _, err := s.pool.Exec(ctx, `
+		update public.installations i
+		set owner_user_id = u.id
+		from public.users u
+		where u.id = $1
+		  and i.account_github_id = u.github_user_id
+		  and i.account_type = 'user'
+		  and i.owner_user_id is null`, userID); err != nil {
+		return nil, fmt.Errorf("reconcile installation owner: %w", err)
+	}
 	rows, err := s.pool.Query(ctx, `
 		select i.id, i.github_installation_id, i.account_login,
 		       i.account_type, i.plan, i.status, ui.role,
