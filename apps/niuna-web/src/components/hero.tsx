@@ -42,8 +42,8 @@ export function Hero() {
         <p className="lede">
           RexiO Niuna is an AI code-review GitHub App by SpritexAI. It reads each pull request,
           posts a summary with inline findings ranked by severity, and re-checks your fixes on
-          the next push — in English or Bangla. It only comments: it never approves, requests
-          changes, or pushes code.
+          the next push — in English or Bangla. It only comments by default; opt-in autonomy
+          toggles let it fix, approve, or merge within boundaries you set per repository.
         </p>
         <div className="hero-ctas">
           <a className="btn btn-primary" href={GITHUB_APP_URL}>
@@ -98,7 +98,8 @@ export function Hero() {
                 <span className="cmd-chip">@rexio-niuna explain</span>
                 <span className="cmd-chip">@rexio-niuna summary</span>
                 <span className="cmd-chip">@rexio-niuna review</span>
-                <span className="cmd-note">Comment-only. Never approves.</span>
+                <span className="cmd-chip">@rexio-niuna fix</span>
+                <span className="cmd-note">Comment-only by default. Autonomy is opt-in.</span>
               </div>
             </div>
           </div>

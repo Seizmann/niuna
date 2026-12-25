@@ -48,7 +48,7 @@ export function SiteFooter() {
         <div className="footer-grid">
           <div>
             <Logo />
-            <p>A second reviewer on every pull request. Comments only, in English or Bangla. Open source under AGPL-3.0.</p>
+            <p>A second reviewer on every pull request. Comment-only by default, autonomy opt-in, in English or Bangla. Open source under AGPL-3.0.</p>
           </div>
           <nav aria-label="Product">
             <h2>Product</h2>

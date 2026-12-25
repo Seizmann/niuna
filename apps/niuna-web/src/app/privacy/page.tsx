@@ -26,7 +26,9 @@ export default function PrivacyPage() {
         <p>
           {SITE.name} (&ldquo;Niuna&rdquo;, &ldquo;we&rdquo;) is an autonomous GitHub code-review
           agent operated by {OPERATOR}. It reviews pull requests and posts review comments on
-          GitHub; it never approves pull requests, requests changes, or pushes code.
+          GitHub. It only comments by default: it commits fixes, approves, or merges a pull
+          request only where the repository owner enables the corresponding autonomy toggle in
+          the dashboard (all default off), and it never requests changes.
         </p>
         <p>
           For privacy questions or data requests, contact <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
@@ -49,13 +51,15 @@ export default function PrivacyPage() {
           </li>
           <li>
             <strong>Review metadata.</strong> For each review we keep which pull request and
-            head commit it covered and its status, so re-reviews can be incremental and the
-            dashboard can show history.
+            head commit it covered, its status, and its finding counts by severity (never the
+            finding text), so re-reviews can be incremental, the dashboard can show history, and
+            the opt-in autonomy toggles can check whether a review was clean. Autonomy actions
+            (fix commits, approvals, merges) are recorded in an audit log as metadata only.
           </li>
           <li>
             <strong>Settings.</strong> Per-repository preferences you choose in the dashboard:
-            reviews on or off, comment language (English or Bangla), ignored paths, and custom
-            instructions.
+            reviews on or off, comment language (English or Bangla), ignored paths, custom
+            instructions, and the autonomy toggles (auto-fix, auto-approve, auto-merge).
           </li>
           <li>
             <strong>Billing metadata.</strong> If you subscribe to the Pro plan, our payment
@@ -116,7 +120,8 @@ export default function PrivacyPage() {
             <tr>
               <td>GitHub</td>
               <td>
-                Source of pull requests, diffs, and permissions; destination of review comments.
+                Source of pull requests, diffs, and permissions; destination of review comments
+                and, where the owner enables them, fix commits, approvals, and merges.
               </td>
             </tr>
             <tr>

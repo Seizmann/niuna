@@ -39,7 +39,7 @@ export default function OpenGraphImage() {
           </div>
           <div style={{ fontSize: 32, lineHeight: 1.4, color: "#a9beb2", maxWidth: 920 }}>
             AI code review for GitHub — summary plus inline findings ranked by severity, in
-            English or Bangla. Comments only; your code is never stored.
+            English or Bangla. Comment-only by default; your code is never stored.
           </div>
         </div>
         <div

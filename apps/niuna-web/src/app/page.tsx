@@ -36,13 +36,15 @@ const freeFeatures = [
   "2 repositories",
   "50 reviews / month",
   "Auto + incremental review",
-  "review · summary · explain commands",
+  "review · summary · explain · fix commands",
+  "Opt-in auto-fix",
   "English + Bangla",
 ];
 const proFeatures = [
   "Unlimited repositories",
   "500 reviews / month",
   "Stronger review model",
+  "Opt-in auto-approve + auto-merge",
   "Everything in Free",
   "Priority support",
 ];
@@ -122,10 +124,15 @@ export default function HomePage() {
             <article className="card card-wide" style={{ marginTop: 20 }}>
               <div className="icon-tile"><BanIcon /></div>
               <div>
-                <h3>Never blocks merge</h3>
-                <p>Comment-only by design. Your reviewers keep the final word.</p>
+                <h3>Your boundaries, your call</h3>
+                <p>
+                  Comment-only by default — Niuna never requests changes and never blocks a merge.
+                  Per repository you can opt in to auto-fix (Free and Pro) and, on Pro,
+                  auto-approve and auto-merge, each acting only when a review has no Critical or
+                  Warning findings. Branch protection is never bypassed.
+                </p>
               </div>
-              <span className="pill">Comment-only</span>
+              <span className="pill">Opt-in autonomy</span>
             </article>
           </Reveal>
         </div>
@@ -136,13 +143,14 @@ export default function HomePage() {
           <Reveal>
             <p className="eyebrow">Commands</p>
             <h2>Talk to Niuna in the PR</h2>
-            <p className="sub">Three commands. That&rsquo;s the whole interface.</p>
+            <p className="sub">Four commands. That&rsquo;s the whole interface.</p>
           </Reveal>
           <div className="cmd-grid">
             {[
               [<RefreshIcon key="i" />, "@rexio-niuna review", "Force a fresh full review of the current head."],
               [<ListIcon key="i" />, "@rexio-niuna summary", "A concise summary of what this PR changes."],
               [<HelpIcon key="i" />, "@rexio-niuna explain", "Plain-language explanation, with your question answered."],
+              [<ShieldIcon key="i" />, "@rexio-niuna fix", "Commit fixes for the findings to the PR branch. Counts as 1 review; needs auto-fix enabled for the repository."],
             ].map(([icon, cmd, text], i) => (
               <Reveal key={cmd as string} delay={i * 80}>
                 <article className="cmd-card" style={{ height: "100%" }}>

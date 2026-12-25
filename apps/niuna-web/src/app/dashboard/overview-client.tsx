@@ -239,6 +239,7 @@ export function OverviewClient() {
           <div><p className="mono">@rexio-niuna review</p><p>Force a fresh full review</p></div>
           <div><p className="mono">@rexio-niuna summary</p><p>Concise PR summary</p></div>
           <div><p className="mono">@rexio-niuna explain</p><p>Plain-language explanation</p></div>
+          <div><p className="mono">@rexio-niuna fix</p><p>Commit fixes to the PR branch (auto-fix on)</p></div>
         </div>
       </section>
     </>

@@ -76,6 +76,15 @@ export default function DocsPage() {
             Explains the pull request in more depth. Everything after the command on the same
             line is treated as an optional question and answered first.
           </dd>
+          <dt>
+            <code>@rexio-niuna fix</code>
+          </dt>
+          <dd>
+            Commits fixes for the review findings directly to the pull request branch. Only works
+            when auto-fix is enabled for the repository (see Autonomy boundaries below); never on
+            fork, draft, or bot pull requests, and at most 3 attempts per pull request. Counts as
+            1 review, like every command.
+          </dd>
         </dl>
       </section>
 
@@ -99,8 +108,9 @@ export default function DocsPage() {
             same-branch pull requests.
           </li>
           <li>
-            <strong>Comments only.</strong> Niuna never approves, requests changes, or pushes
-            code.
+            <strong>Comment-only by default.</strong> Niuna never requests changes. It approves,
+            commits fixes, or merges only where you enable the autonomy toggles below — each one
+            defaults off.
           </li>
           <li>
             <strong>Capped inline findings.</strong> At most 10 inline comments per review, ranked
@@ -129,7 +139,47 @@ export default function DocsPage() {
             Free-form guidance Niuna follows when reviewing, such as team conventions or areas to
             focus on.
           </dd>
+          <dt>Autonomy boundaries</dt>
+          <dd>
+            The auto-fix, auto-approve, and auto-merge toggles described next. All default off
+            and are enabled individually per repository.
+          </dd>
         </dl>
+      </section>
+
+      <section id="autonomy" aria-labelledby="autonomy-h">
+        <h2 id="autonomy-h">Autonomy boundaries</h2>
+        <p>
+          Niuna only comments by default. In Dashboard → Repositories → a repository, you can opt
+          in to three actions, each enabled individually and each defaulting off:
+        </p>
+        <dl>
+          <dt>Auto-fix (Free and Pro)</dt>
+          <dd>
+            After a review with Critical or Warning findings — or when an authorized user runs{" "}
+            <code>@rexio-niuna fix</code> — Niuna commits fixes directly to the pull request
+            branch as one bot commit. Each fix counts as 1 review. It never runs on fork, draft,
+            or bot pull requests, attempts at most 3 fixes per pull request, and its own fix
+            commit cannot retrigger auto-fix.
+          </dd>
+          <dt>Auto-approve (Pro only)</dt>
+          <dd>
+            Niuna approves a pull request only when its latest review has no Critical or Warning
+            findings. Suggestions do not block approval.
+          </dd>
+          <dt>Auto-merge (Pro only)</dt>
+          <dd>
+            Niuna merges a pull request only when all CI checks pass, its latest review has no
+            Critical or Warning findings, and the pull request is approved. Branch protection is
+            never bypassed: if GitHub refuses the merge, Niuna comments and stops.
+          </dd>
+        </dl>
+        <p>
+          Turning a toggle off, disabling the repository, or downgrading to Free stops the
+          corresponding action immediately. Enabling auto-approve or auto-merge asks for
+          confirmation first, because Niuna will then approve or merge pull requests that meet
+          the conditions without a human pressing the button.
+        </p>
       </section>
 
       <section id="plans-and-limits" aria-labelledby="plans-and-limits-h">
@@ -159,8 +209,10 @@ export default function DocsPage() {
           </tbody>
         </table>
         <p>
-          Your billing cycle starts on the day you install or upgrade and repeats monthly. Plan,
-          usage, and billing state live in <a href="/dashboard/billing">Dashboard → Billing</a>.
+          Opt-in auto-fix is included on both plans; opt-in auto-approve and auto-merge are Pro
+          features. Your billing cycle starts on the day you install or upgrade and repeats
+          monthly. Plan, usage, and billing state live in{" "}
+          <a href="/dashboard/billing">Dashboard → Billing</a>.
         </p>
       </section>
 

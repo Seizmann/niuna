@@ -7,8 +7,10 @@ describe("site", () => {
     expect(SITE.name).toBe("RexiO Niuna");
   });
 
-  it("states the comments-only rule", () => {
-    expect(SITE.description).toContain("never approves");
+  it("states comment-only by default with opt-in autonomy", () => {
+    expect(SITE.description).toContain("only comments by default");
+    expect(SITE.description).toContain("opt-in");
+    expect(SITE.description).not.toContain("never approves");
   });
 
   it("links Docs from the top nav and legal routes from the footer", () => {
