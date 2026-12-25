@@ -155,3 +155,52 @@ func TestLoadProductionWebhookOnlyWithoutLLM(t *testing.T) {
 		t.Fatalf("expected no master key and worker off: %+v", cfg)
 	}
 }
+
+func TestLoadDashboardAuthDefaultsUnconfigured(t *testing.T) {
+	cfg, err := loadFrom(envGetter(nil))
+	if err != nil {
+		t.Fatalf("load defaults: %v", err)
+	}
+	if cfg.AuthConfigured() || cfg.CookieDomain != "" ||
+		cfg.WebBaseURL != "https://niuna.rexio.pro" ||
+		cfg.APIBaseURL != "https://niuna-api.rexio.pro" {
+		t.Fatalf("unexpected dashboard defaults: %+v", cfg)
+	}
+}
+
+func TestLoadDashboardAuthConfigured(t *testing.T) {
+	cfg, err := loadFrom(envGetter(map[string]string{
+		"GITHUB_OAUTH_CLIENT_ID":     "client-123",
+		"GITHUB_OAUTH_CLIENT_SECRET": "secret-value",
+		"COOKIE_DOMAIN":              ".rexio.pro",
+		"WEB_BASE_URL":               "https://niuna.rexio.pro/",
+		"API_BASE_URL":               "http://localhost:8080",
+	}))
+	if err != nil {
+		t.Fatalf("load dashboard auth: %v", err)
+	}
+	if !cfg.AuthConfigured() || cfg.CookieDomain != ".rexio.pro" ||
+		cfg.WebBaseURL != "https://niuna.rexio.pro" ||
+		cfg.APIBaseURL != "http://localhost:8080" {
+		t.Fatalf("unexpected dashboard config: %+v", cfg)
+	}
+}
+
+func TestLoadDashboardAuthRejectsPartialOrInvalid(t *testing.T) {
+	cases := map[string]map[string]string{
+		"client id only":     {"GITHUB_OAUTH_CLIENT_ID": "client-123"},
+		"client secret only": {"GITHUB_OAUTH_CLIENT_SECRET": "secret-value"},
+		"bad cookie domain":  {"COOKIE_DOMAIN": "https://rexio.pro"},
+		"cookie domain path": {"COOKIE_DOMAIN": ".rexio.pro/path"},
+		"web url with path":  {"WEB_BASE_URL": "https://niuna.rexio.pro/dashboard"},
+		"api url no scheme":  {"API_BASE_URL": "niuna-api.rexio.pro"},
+		"api url with query": {"API_BASE_URL": "https://niuna-api.rexio.pro?x=1"},
+	}
+	for name, env := range cases {
+		if _, err := loadFrom(envGetter(env)); err == nil {
+			t.Fatalf("%s: expected error, got nil", name)
+		} else if strings.Contains(err.Error(), "secret-value") {
+			t.Fatalf("%s: error echoes the client secret: %v", name, err)
+		}
+	}
+}

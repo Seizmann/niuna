@@ -1,10 +1,10 @@
 // Command server is the RexiO Niuna backend entry point.
 //
-// Roadmap steps 3-6: config, structured logging, HTTP server with
+// Roadmap steps 3-8b: config, structured logging, HTTP server with
 // health/readiness endpoints, Postgres pool, GitHub App webhook receiver
-// with installation tracking, and the review/command worker. Billing
-// and the product API arrive in later roadmap steps
-// (REQUIREMENT.md section 10).
+// with installation tracking, the review/command worker, plan limits,
+// and GitHub sign-in with the dashboard API. Billing checkout arrives
+// in step 7b (REQUIREMENT.md section 10).
 package main
 
 import (
@@ -16,11 +16,13 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/buildinfo"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/config"
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/dashboard"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/db"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/githubapp"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/jobs"
@@ -129,11 +131,51 @@ func run() error {
 			cfg.GitHubWebhookSecret, cfg.GitHubAppSlug, nil, logger)
 	}
 
+	// Dashboard API (step 8b). It is mounted even when sign-in or
+	// the database is unconfigured: routes then answer 503
+	// not_configured and /api/v1/meta reports auth_configured, so
+	// the owner can deploy first and set the OAuth client secret
+	// afterwards.
+	var dashboardStore dashboard.Store
+	if pool != nil {
+		dashboardStore = dashboard.NewDBStore(pool.Pool)
+	}
+	var oauthClient dashboard.GitHub
+	if cfg.AuthConfigured() {
+		oauthClient = dashboard.NewOAuthClient(
+			cfg.GitHubOAuthClientID, cfg.GitHubOAuthClientSecret)
+		logger.Info("github dashboard sign-in configured")
+	} else {
+		logger.Warn("github dashboard sign-in not configured; " +
+			"set GITHUB_OAUTH_CLIENT_ID and GITHUB_OAUTH_CLIENT_SECRET to enable it")
+	}
+	allowedOrigins := []string{cfg.WebBaseURL, "https://niuna.rexio.pro"}
+	if !cfg.IsProduction() {
+		allowedOrigins = append(allowedOrigins,
+			"http://localhost:3000", "http://127.0.0.1:3000")
+	}
+	dashboardAPI := dashboard.New(dashboard.Options{
+		Store:          dashboardStore,
+		GitHub:         oauthClient,
+		AuthConfigured: cfg.AuthConfigured(),
+		ClientID:       cfg.GitHubOAuthClientID,
+		WebBaseURL:     cfg.WebBaseURL,
+		APIBaseURL:     cfg.APIBaseURL,
+		CookieDomain:   cfg.CookieDomain,
+		SecureCookies: cfg.IsProduction() ||
+			strings.HasPrefix(cfg.APIBaseURL, "https://"),
+		AllowedOrigins: allowedOrigins,
+		Logger:         logger,
+	})
+
 	httpServer := server.NewHTTPServer(
 		":"+strconv.Itoa(cfg.Port),
 		server.New(server.Options{
 			Env: cfg.Env, DB: pinger, Webhook: webhookHandler,
-			GitHubAppConfigured: cfg.GitHubAppConfigured(), Logger: logger,
+			GitHubAppConfigured: cfg.GitHubAppConfigured(),
+			AuthConfigured:      cfg.AuthConfigured(),
+			API:                 dashboardAPI,
+			Logger:              logger,
 		}),
 	)
 

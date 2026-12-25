@@ -70,7 +70,8 @@ func TestReadyzWithUnreachableDatabase(t *testing.T) {
 func TestMeta(t *testing.T) {
 	rec, body := get(t, testHandler(nil), http.MethodGet, "/api/v1/meta")
 	if rec.Code != http.StatusOK || body["name"] != "RexiO Niuna" ||
-		body["environment"] != "test" || body["version"] == nil {
+		body["environment"] != "test" || body["version"] == nil ||
+		body["auth_configured"] != false {
 		t.Fatalf("unexpected meta: %d %v", rec.Code, body)
 	}
 }
@@ -128,5 +129,17 @@ func TestWebhookRouteDelegatesToHandler(t *testing.T) {
 	rec, body := get(t, h, http.MethodPost, "/webhooks/github")
 	if !called || rec.Code != http.StatusAccepted || body["status"] != "pong" {
 		t.Fatalf("webhook delegation: called=%v code=%d body=%v", called, rec.Code, body)
+	}
+}
+
+func TestMetaReportsAuthConfigured(t *testing.T) {
+	h := New(Options{
+		Env:            "test",
+		AuthConfigured: true,
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	_, body := get(t, h, http.MethodGet, "/api/v1/meta")
+	if body["auth_configured"] != true {
+		t.Fatalf("expected auth_configured=true, got %v", body)
 	}
 }

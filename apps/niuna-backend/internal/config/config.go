@@ -53,6 +53,25 @@ type Config struct {
 	// only LLM-related env secret: provider/model config itself lives in
 	// the database (admin-panel managed, step 9). Secret: never logged.
 	AuthEncryptionKey []byte
+	// GitHubOAuthClientID / GitHubOAuthClientSecret are the GitHub App
+	// user-authorization (dashboard sign-in, step 8b) credentials from
+	// the app settings page. Server-only; the secret is never logged.
+	// Both unset = sign-in unconfigured: the auth routes answer 503
+	// and /api/v1/meta reports auth_configured=false, so the backend
+	// degrades gracefully until the owner generates a client secret.
+	GitHubOAuthClientID     string
+	GitHubOAuthClientSecret string
+	// CookieDomain scopes the session cookie (e.g. ".rexio.pro" so
+	// niuna.rexio.pro and niuna-api.rexio.pro share it). Empty means a
+	// host-only cookie on the API host.
+	CookieDomain string
+	// WebBaseURL is the public website origin; post-login redirects go
+	// here (plus an allowlisted path) and it is a CORS origin.
+	WebBaseURL string
+	// APIBaseURL is this backend's public origin; the OAuth
+	// redirect_uri is APIBaseURL + /api/v1/auth/github/callback and
+	// must match the callback URL registered on the GitHub App.
+	APIBaseURL string
 }
 
 // GitHubAppConfigured reports whether app auth credentials are present.
@@ -62,6 +81,11 @@ func (c Config) GitHubAppConfigured() bool {
 
 // WebhookConfigured reports whether webhook deliveries can be verified.
 func (c Config) WebhookConfigured() bool { return c.GitHubWebhookSecret != "" }
+
+// AuthConfigured reports whether GitHub dashboard sign-in can run.
+func (c Config) AuthConfigured() bool {
+	return c.GitHubOAuthClientID != "" && c.GitHubOAuthClientSecret != ""
+}
 
 // IsProduction reports whether the server runs in production mode.
 func (c Config) IsProduction() bool { return c.Env == "production" }
@@ -79,6 +103,8 @@ func loadFrom(getenv func(string) string) (Config, error) {
 		LogLevel:          slog.LevelInfo,
 		WorkerConcurrency: 2,
 		GitHubAppSlug:     "rexio-niuna",
+		WebBaseURL:        "https://niuna.rexio.pro",
+		APIBaseURL:        "https://niuna-api.rexio.pro",
 	}
 
 	if v := strings.TrimSpace(getenv("APP_ENV")); v != "" {
@@ -201,6 +227,42 @@ func loadFrom(getenv func(string) string) (Config, error) {
 		}
 	}
 
+	// Dashboard sign-in (step 8b). Like the GitHub App credentials,
+	// the OAuth client pair must be set together; both unset is the
+	// graceful unconfigured state (auth routes 503), never a startup
+	// failure, because the owner generates the client secret after
+	// this code deploys. Sessions are opaque database rows, so there
+	// is deliberately no SESSION_SECRET.
+	cfg.GitHubOAuthClientID = strings.TrimSpace(getenv("GITHUB_OAUTH_CLIENT_ID"))
+	cfg.GitHubOAuthClientSecret = strings.TrimSpace(getenv("GITHUB_OAUTH_CLIENT_SECRET"))
+	if (cfg.GitHubOAuthClientID != "") != (cfg.GitHubOAuthClientSecret != "") {
+		return Config{}, fmt.Errorf(
+			"GITHUB_OAUTH_CLIENT_ID and GITHUB_OAUTH_CLIENT_SECRET must be set together")
+	}
+	if v := strings.TrimSpace(getenv("COOKIE_DOMAIN")); v != "" {
+		if !regexp.MustCompile(`^\.?[a-z0-9-]+(?:\.[a-z0-9-]+)+$`).MatchString(v) {
+			return Config{}, fmt.Errorf(
+				"COOKIE_DOMAIN must be a domain like .rexio.pro, got %q", v)
+		}
+		cfg.CookieDomain = v
+	}
+	for _, base := range []struct {
+		name string
+		dst  *string
+	}{
+		{"WEB_BASE_URL", &cfg.WebBaseURL},
+		{"API_BASE_URL", &cfg.APIBaseURL},
+	} {
+		if v := strings.TrimSpace(getenv(base.name)); v != "" {
+			normalized, err := normalizeBaseURL(v)
+			if err != nil {
+				return Config{}, fmt.Errorf(
+					"%s must be an http(s) origin without a path, got %q", base.name, v)
+			}
+			*base.dst = normalized
+		}
+	}
+
 	if cfg.IsProduction() {
 		// Production serves real webhooks: unverifiable deliveries and
 		// missing app auth are startup errors, not runtime surprises.
@@ -234,4 +296,16 @@ func validateRSAPrivateKeyPEM(pemText string) error {
 		return fmt.Errorf("not RSA")
 	}
 	return nil
+}
+
+// normalizeBaseURL validates an origin-only base URL (scheme + host,
+// optional port) and strips any trailing slash.
+func normalizeBaseURL(v string) (string, error) {
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
+		u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
+		(u.Path != "" && u.Path != "/") {
+		return "", fmt.Errorf("not an origin")
+	}
+	return u.Scheme + "://" + u.Host, nil
 }

@@ -1,6 +1,7 @@
 // Package server is the backend HTTP layer: routing, middleware
-// (request IDs, structured access logs, panic recovery), and the
-// foundation endpoints. Product API routes arrive in later roadmap steps.
+// (request IDs, structured access logs, panic recovery), the
+// foundation endpoints, and mounting the authenticated dashboard
+// API (internal/dashboard, roadmap step 8b) under /api/v1/.
 package server
 
 import (
@@ -32,7 +33,14 @@ type Options struct {
 	Webhook http.Handler
 	// GitHubAppConfigured is reported by /api/v1/meta (boolean only).
 	GitHubAppConfigured bool
-	Logger              *slog.Logger
+	// AuthConfigured is reported by /api/v1/meta (boolean only):
+	// whether GitHub dashboard sign-in credentials are set.
+	AuthConfigured bool
+	// API is the auth + dashboard handler mounted under /api/v1/
+	// (except /api/v1/meta, which stays here). When nil, those
+	// routes answer the JSON 404.
+	API    http.Handler
+	Logger *slog.Logger
 }
 
 type handler struct {
@@ -40,6 +48,8 @@ type handler struct {
 	db                  Pinger
 	webhook             http.Handler
 	githubAppConfigured bool
+	authConfigured      bool
+	api                 http.Handler
 	logger              *slog.Logger
 }
 
@@ -51,13 +61,21 @@ func New(opts Options) http.Handler {
 	}
 	h := &handler{
 		env: opts.Env, db: opts.DB, webhook: opts.Webhook,
-		githubAppConfigured: opts.GitHubAppConfigured, logger: logger,
+		githubAppConfigured: opts.GitHubAppConfigured,
+		authConfigured:      opts.AuthConfigured,
+		api:                 opts.API, logger: logger,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", h.healthz)
 	mux.HandleFunc("GET /readyz", h.readyz)
 	mux.HandleFunc("GET /api/v1/meta", h.meta)
+	if h.api != nil {
+		// The dashboard handler owns its subroutes, CORS, CSRF, and
+		// session checks; the exact /api/v1/meta pattern above wins
+		// over this subtree pattern.
+		mux.Handle("/api/v1/", h.api)
+	}
 	mux.HandleFunc("POST /webhooks/github", h.githubWebhook)
 	mux.HandleFunc("/", h.fallback)
 
@@ -120,6 +138,7 @@ func (h *handler) meta(w http.ResponseWriter, r *http.Request) {
 		"commit":                buildinfo.Commit,
 		"environment":           h.env,
 		"github_app_configured": h.githubAppConfigured,
+		"auth_configured":       h.authConfigured,
 	})
 }
 

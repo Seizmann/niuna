@@ -20,7 +20,8 @@ import {
   ShieldIcon,
 } from "@/components/icons";
 import { Reveal } from "@/components/reveal";
-import { GITHUB_APP_URL } from "@/lib/mock-data";
+import { signInUrl } from "@/lib/api";
+import { GITHUB_APP_URL } from "@/lib/site";
 
 function Logo() {
   return (
@@ -60,8 +61,7 @@ export default function HomePage() {
               <a href="#pricing">Pricing</a>
               <a href="#docs">Docs</a>
             </div>
-            {/* TODO(step-8b): GitHub OAuth sign-in; links to the GitHub App page until then. */}
-            <a className="btn btn-ghost btn-nav" href={GITHUB_APP_URL}>
+            <a className="btn btn-ghost btn-nav" href={signInUrl("/dashboard")}>
               <GithubIcon size={16} /> Sign in with GitHub
             </a>
           </nav>

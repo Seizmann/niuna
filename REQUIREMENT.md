@@ -72,11 +72,12 @@ Markers used in this document:
 - **DECISION** Payment is taken on our own website, not through
   GitHub Marketplace. (Marketplace paid plans require a verified
   publisher organization and at least 100 installations.)
-- **OPEN** Payment provider: Paddle vs Polar. Checked 2026-12-24:
-  Stripe does not support Bangladesh merchants; Lemon Squeezy closed
-  to new sellers on 2026-11-16 and stops processing on 2027-03-31.
-  Paddle and Polar are both merchants of record charging 5% + 50¢ and
-  paying out to Bangladesh. Sijan deferred this choice.
+- **DECISION** (Sijan, 2026-12-25) Payment provider: **Polar**
+  (merchant of record, Bangladesh payout, $10 minimum manual payout).
+  Paddle was rejected for its $100 minimum monthly payout; Stripe
+  does not support Bangladesh merchants; Lemon Squeezy closed to new
+  sellers on 2026-11-16. Checkout itself is step 7b; until then the
+  dashboard reports `polar_checkout_available: false`.
 - **DEFAULT** No free trial and no annual plan in v1.
 - **DEFAULT** Cancellation keeps the paid plan until the end of the
   paid cycle, then the installation falls back to free limits.
@@ -246,6 +247,18 @@ Markers used in this document:
 - **DEFAULT** Dashboard: installations, active repositories, usage
   against the limit with cycle reset date, plan and billing actions,
   per-repo settings.
+  - **DEFAULT (implemented step 8b)** GitHub sign-in runs the GitHub
+    App user-authorization flow on the backend; the user OAuth token
+    is used once at login (identity + `GET /user/installations`) and
+    discarded, never stored. Installation ownership is recorded in
+    `user_installations` and refreshed on every login, so access
+    changes take effect at the next login. Sessions are opaque
+    database rows (SHA-256 hash stored, 30-day cookie, no
+    `SESSION_SECRET`). The dashboard reads live API data
+    (overview/repositories/billing/settings); repository settings
+    save through the API, activating beyond the free limit answers
+    `409`, and billing shows real plan/usage with Polar checkout
+    explicitly unavailable until step 7b.
 - **DEFAULT** Docs: getting started, commands, plans and limits,
   settings, privacy, FAQ.
 - **DEFAULT** Privacy policy and terms pages exist before public
@@ -286,6 +299,14 @@ Markers used in this document:
   v1.
 - **DEFAULT** The backend exposes the API used by niuna-web and
   niuna-admin; sessions are opaque cookies scoped per subdomain.
+  - **DEFAULT (implemented step 8b)** The session cookie is
+    `httpOnly`, `Secure`, `SameSite=Lax`, scoped by `COOKIE_DOMAIN`
+    (`.rexio.pro` in production). CORS allows only the website
+    origin with credentials; mutations require a custom header
+    (`X-Niuna-Request`) plus an allowlisted `Origin` when present.
+    Sign-in degrades gracefully before the owner sets the OAuth
+    client credentials: auth routes answer `503` and
+    `/api/v1/meta` reports `auth_configured: false`.
 - **DEFAULT** Secrets (GitHub App private key, webhook secret, LLM
   API keys, payment keys) live only in server environment variables,
   entered by Sijan's own hand, never committed to the repository.
@@ -298,7 +319,9 @@ Markers used in this document:
   (account, plan, cycle start), repositories (installation, active
   flag, settings), usage_events (installation, kind, timestamp),
   reviews (installation, repo, PR number, head SHA, status — for
-  incremental dedupe), subscriptions (provider ids, plan, status).
+  incremental dedupe), subscriptions (provider ids, plan, status),
+  sessions (hashed opaque session tokens), user_installations
+  (dashboard ownership mapping refreshed at login; step 8b).
 - **DEFAULT** On uninstall, installation data is deleted after a
   short grace period; usage aggregates may be kept anonymously.
 - **DEFAULT** Account deletion is available from the dashboard.
@@ -371,8 +394,9 @@ Order is a **DEFAULT** proposal; Sijan approves the final order.
    chosen payment provider (7b).
 8. Website: landing, pricing, GitHub sign-in, dashboard with usage
    and per-repo settings, docs, privacy/terms. (8a landing +
-   dashboard UI implemented per the owner's Figma design with a mock
-   data layer; 8b wires GitHub sign-in and live data.)
+   dashboard UI implemented per the owner's Figma design; 8b wires
+   GitHub sign-in and live dashboard data and removes the mock
+   layer. Docs and privacy/terms pages are still to come.)
 9. Admin app: installations, usage, revenue/cost overview, blocking,
    TOTP login.
 10. Beta on Sijan's own repositories; tune review quality and noise.
@@ -391,7 +415,8 @@ Order is a **DEFAULT** proposal; Sijan approves the final order.
 
 ## 12. Open decisions
 
-1. Payment provider: Paddle vs Polar (deferred by Sijan).
+1. Payment provider: Polar (decided by Sijan 2026-12-25; checkout
+   is step 7b).
 2. Monthly LLM budget ceiling. (Provider/models decided 2026-12-24:
    custom OpenAI-compatible provider, database-based config.)
 3. Who implements the code (deferred by Sijan).

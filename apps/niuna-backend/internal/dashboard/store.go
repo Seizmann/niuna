@@ -1,0 +1,408 @@
+package dashboard
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/review"
+)
+
+// DBStore is the Postgres implementation of Store. All dashboard
+// reads/writes scope through user_installations; there is no query
+// path from a user ID to an installation outside that mapping.
+type DBStore struct {
+	pool *pgxpool.Pool
+}
+
+// NewDBStore builds the store on the shared pool.
+func NewDBStore(pool *pgxpool.Pool) *DBStore { return &DBStore{pool: pool} }
+
+func (s *DBStore) UpsertUser(ctx context.Context, gh GitHubUser) (User, error) {
+	var user User
+	err := s.pool.QueryRow(ctx, `
+		insert into public.users
+		  (github_user_id, github_login, display_name, avatar_url, email, last_login_at)
+		values ($1, $2, $3, $4, $5, now())
+		on conflict (github_user_id) do update set
+		  github_login = excluded.github_login,
+		  display_name = excluded.display_name,
+		  avatar_url = excluded.avatar_url,
+		  email = excluded.email,
+		  last_login_at = now()
+		returning id, github_user_id, github_login, display_name,
+		          avatar_url, email, status`,
+		gh.ID, gh.Login, gh.Name, gh.AvatarURL, gh.Email).Scan(
+		&user.ID, &user.GitHubUserID, &user.Login, &user.DisplayName,
+		&user.AvatarURL, &user.Email, &user.Status)
+	if err != nil {
+		return User{}, fmt.Errorf("upsert dashboard user: %w", err)
+	}
+	return user, nil
+}
+
+func (s *DBStore) RefreshUserInstallations(ctx context.Context, user User, installs []GitHubInstallation) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin refresh user installations: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	for _, install := range installs {
+		role := "member"
+		if install.AccountType == "user" && install.AccountID == user.GitHubUserID {
+			role = "owner"
+		}
+		// Insert-select against installations: installations GitHub
+		// reports but the webhook has not tracked yet are skipped
+		// (they appear after the next login once tracked), and the
+		// foreign key can never be violated.
+		if _, err := tx.Exec(ctx, `
+			insert into public.user_installations
+			  (user_id, installation_id, github_installation_id,
+			   account_login, account_type, role)
+			select $1, i.id, $2, $3, $4, $5
+			from public.installations i
+			where i.github_installation_id = $2
+			on conflict (user_id, installation_id) do update set
+			  github_installation_id = excluded.github_installation_id,
+			  account_login = excluded.account_login,
+			  account_type = excluded.account_type,
+			  role = excluded.role`,
+			user.ID, install.ID, install.AccountLogin,
+			install.AccountType, role); err != nil {
+			return fmt.Errorf("upsert user installation mapping: %w", err)
+		}
+	}
+
+	// Drop mappings GitHub no longer reports for this user, so
+	// revoked access ends at this login.
+	if len(installs) == 0 {
+		if _, err := tx.Exec(ctx, `
+			delete from public.user_installations where user_id = $1`,
+			user.ID); err != nil {
+			return fmt.Errorf("clear user installation mapping: %w", err)
+		}
+	} else {
+		placeholders := make([]string, len(installs))
+		args := make([]any, 0, len(installs)+1)
+		args = append(args, user.ID)
+		for i, install := range installs {
+			placeholders[i] = fmt.Sprintf("$%d", i+2)
+			args = append(args, install.ID)
+		}
+		if _, err := tx.Exec(ctx, `
+			delete from public.user_installations
+			where user_id = $1
+			  and github_installation_id not in (`+
+			strings.Join(placeholders, ", ")+`)`, args...); err != nil {
+			return fmt.Errorf("prune user installation mapping: %w", err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("commit refresh user installations: %w", err)
+	}
+	return nil
+}
+
+func (s *DBStore) CreateSession(ctx context.Context, userID, tokenHash string, expiresAt time.Time) error {
+	if _, err := s.pool.Exec(ctx, `
+		insert into public.sessions (user_id, token_hash, expires_at)
+		values ($1, $2, $3)`, userID, tokenHash, expiresAt); err != nil {
+		return fmt.Errorf("create session: %w", err)
+	}
+	return nil
+}
+
+func (s *DBStore) UserBySessionHash(ctx context.Context, tokenHash string) (User, error) {
+	var user User
+	err := s.pool.QueryRow(ctx, `
+		select u.id, u.github_user_id, u.github_login, u.display_name,
+		       u.avatar_url, u.email, u.status
+		from public.sessions s
+		join public.users u on u.id = s.user_id
+		where s.token_hash = $1 and s.expires_at > now()`,
+		tokenHash).Scan(
+		&user.ID, &user.GitHubUserID, &user.Login, &user.DisplayName,
+		&user.AvatarURL, &user.Email, &user.Status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return User{}, ErrNotFound
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("load session user: %w", err)
+	}
+	return user, nil
+}
+
+func (s *DBStore) DeleteSession(ctx context.Context, tokenHash string) error {
+	if _, err := s.pool.Exec(ctx, `
+		delete from public.sessions where token_hash = $1`, tokenHash); err != nil {
+		return fmt.Errorf("delete session: %w", err)
+	}
+	return nil
+}
+
+func (s *DBStore) ListUserInstallations(ctx context.Context, userID string) ([]Installation, error) {
+	rows, err := s.pool.Query(ctx, `
+		select i.id, i.github_installation_id, i.account_login,
+		       i.account_type, i.plan, i.status, ui.role,
+		       i.cycle_started_at,
+		       (select count(*) from public.repositories r
+		        where r.installation_id = i.id
+		          and r.is_active and r.removed_at is null)
+		from public.user_installations ui
+		join public.installations i on i.id = ui.installation_id
+		where ui.user_id = $1
+		order by (i.status = 'active') desc, i.account_login,
+		         i.github_installation_id`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("list user installations: %w", err)
+	}
+	defer rows.Close()
+	var installations []Installation
+	for rows.Next() {
+		var inst Installation
+		if err := rows.Scan(&inst.ID, &inst.GitHubInstallationID,
+			&inst.AccountLogin, &inst.AccountType, &inst.Plan,
+			&inst.Status, &inst.Role, &inst.CycleStartedAt,
+			&inst.ActiveRepositories); err != nil {
+			return nil, fmt.Errorf("scan user installation: %w", err)
+		}
+		installations = append(installations, inst)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list user installations: %w", err)
+	}
+	return installations, nil
+}
+
+func (s *DBStore) UsageCount(ctx context.Context, installationID string, start, end time.Time) (int, error) {
+	var used int
+	// Completed usage only: pending claims are reservations, not
+	// counted reviews (step 7a semantics).
+	err := s.pool.QueryRow(ctx, `
+		select count(*) from public.usage_events
+		where installation_id = $1
+		  and status = 'completed'
+		  and completed_at >= $2 and completed_at < $3`,
+		installationID, start, end).Scan(&used)
+	if err != nil {
+		return 0, fmt.Errorf("count cycle usage: %w", err)
+	}
+	return used, nil
+}
+
+func (s *DBStore) RepositoryCounts(ctx context.Context, installationID string) (int, int, error) {
+	var active, total int
+	err := s.pool.QueryRow(ctx, `
+		select count(*) filter (where is_active), count(*)
+		from public.repositories
+		where installation_id = $1 and removed_at is null`,
+		installationID).Scan(&active, &total)
+	if err != nil {
+		return 0, 0, fmt.Errorf("count repositories: %w", err)
+	}
+	return active, total, nil
+}
+
+func (s *DBStore) RecentReviews(ctx context.Context, installationID string, limit int) ([]RecentReview, error) {
+	rows, err := s.pool.Query(ctx, `
+		select r.full_name, rv.pr_number, rv.status,
+		       rv.last_reviewed_at, rv.updated_at
+		from public.reviews rv
+		join public.repositories r on r.id = rv.repository_id
+		where rv.installation_id = $1
+		order by rv.updated_at desc
+		limit $2`, installationID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list recent reviews: %w", err)
+	}
+	defer rows.Close()
+	var recent []RecentReview
+	for rows.Next() {
+		var entry RecentReview
+		if err := rows.Scan(&entry.Repository, &entry.PRNumber,
+			&entry.Status, &entry.LastReviewedAt, &entry.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan recent review: %w", err)
+		}
+		recent = append(recent, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list recent reviews: %w", err)
+	}
+	return recent, nil
+}
+
+const repositoryColumns = `
+	r.id, r.github_repo_id, r.full_name, r.is_private, r.is_active,
+	r.is_enabled, r.language, r.ignore_paths, r.custom_instructions,
+	r.installation_id`
+
+func scanRepository(row pgx.Row) (Repository, error) {
+	var repo Repository
+	err := row.Scan(&repo.ID, &repo.GitHubRepoID, &repo.FullName,
+		&repo.IsPrivate, &repo.Active, &repo.Enabled, &repo.Language,
+		&repo.IgnorePaths, &repo.CustomInstructions, &repo.InstallationID)
+	return repo, err
+}
+
+func (s *DBStore) ListRepositories(ctx context.Context, installationID string) ([]Repository, error) {
+	rows, err := s.pool.Query(ctx, `
+		select `+repositoryColumns+`
+		from public.repositories r
+		where r.installation_id = $1 and r.removed_at is null
+		order by r.full_name`, installationID)
+	if err != nil {
+		return nil, fmt.Errorf("list repositories: %w", err)
+	}
+	defer rows.Close()
+	var repos []Repository
+	for rows.Next() {
+		repo, err := scanRepository(rows)
+		if err != nil {
+			return nil, fmt.Errorf("scan repository: %w", err)
+		}
+		repos = append(repos, repo)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("list repositories: %w", err)
+	}
+	return repos, nil
+}
+
+func (s *DBStore) PatchRepository(ctx context.Context, userID, repositoryID string, patch RepositoryPatch) (Repository, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return Repository{}, fmt.Errorf("begin patch repository: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// Ownership check and installation lock in one query: the repo
+	// is visible only through the user's mapping, and locking the
+	// installation row serializes active-slot changes (the same
+	// lock discipline as usage claiming) so concurrent activations
+	// cannot race past the free limit. The schema trigger is the
+	// backstop.
+	var installationID, plan string
+	err = tx.QueryRow(ctx, `
+		select i.id, i.plan
+		from public.repositories r
+		join public.installations i on i.id = r.installation_id
+		join public.user_installations ui
+		  on ui.installation_id = i.id and ui.user_id = $1
+		where r.id = $2 and r.removed_at is null
+		for update of i`, userID, repositoryID).Scan(&installationID, &plan)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Repository{}, ErrNotFound
+	}
+	if err != nil {
+		return Repository{}, fmt.Errorf("load repository for patch: %w", err)
+	}
+
+	current, err := scanRepository(tx.QueryRow(ctx, `
+		select `+repositoryColumns+`
+		from public.repositories r
+		where r.id = $1`, repositoryID))
+	if err != nil {
+		return Repository{}, fmt.Errorf("load current repository settings: %w", err)
+	}
+
+	if patch.Active != nil && *patch.Active && !current.Active &&
+		plan != "paid" {
+		var activeOthers int
+		if err := tx.QueryRow(ctx, `
+			select count(*) from public.repositories
+			where installation_id = $1 and is_active
+			  and removed_at is null and id <> $2`,
+			installationID, repositoryID).Scan(&activeOthers); err != nil {
+			return Repository{}, fmt.Errorf("count active repositories: %w", err)
+		}
+		if activeOthers >= review.FreeRepositoryLimit {
+			return Repository{}, ErrActiveRepoLimit
+		}
+	}
+
+	updated := current
+	if patch.Enabled != nil {
+		updated.Enabled = *patch.Enabled
+	}
+	if patch.Active != nil {
+		updated.Active = *patch.Active
+	}
+	if patch.Language != nil {
+		updated.Language = *patch.Language
+	}
+	if patch.IgnorePaths != nil {
+		updated.IgnorePaths = *patch.IgnorePaths
+	}
+	if patch.CustomInstructions != nil {
+		updated.CustomInstructions = *patch.CustomInstructions
+	}
+
+	// ignore_paths goes as a text[] literal: under pgx's simple
+	// query protocol (Supabase transaction pooler) a []string
+	// argument is not reliably typed, an explicit cast is.
+	if _, err := tx.Exec(ctx, `
+		update public.repositories set
+		  is_enabled = $2,
+		  is_active = $3,
+		  language = $4,
+		  ignore_paths = $5::text[],
+		  custom_instructions = $6
+		where id = $1`,
+		repositoryID, updated.Enabled, updated.Active, updated.Language,
+		textArrayLiteral(updated.IgnorePaths), updated.CustomInstructions); err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23514" {
+			// The free-plan trigger fired despite the count check
+			// (plan changed concurrently): same client outcome.
+			return Repository{}, ErrActiveRepoLimit
+		}
+		return Repository{}, fmt.Errorf("update repository settings: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return Repository{}, fmt.Errorf("commit patch repository: %w", err)
+	}
+	return updated, nil
+}
+
+func (s *DBStore) Subscription(ctx context.Context, installationID string) (*Subscription, error) {
+	var sub Subscription
+	err := s.pool.QueryRow(ctx, `
+		select provider, plan, status, current_period_start,
+		       current_period_end, cancel_at_period_end
+		from public.subscriptions
+		where installation_id = $1
+		order by (status = 'active') desc, created_at desc
+		limit 1`, installationID).Scan(
+		&sub.Provider, &sub.Plan, &sub.Status, &sub.CurrentPeriodStart,
+		&sub.CurrentPeriodEnd, &sub.CancelAtPeriodEnd)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("load subscription: %w", err)
+	}
+	return &sub, nil
+}
+
+// textArrayLiteral renders a Postgres text[] literal with every
+// element double-quoted and backslash/quote escaped.
+func textArrayLiteral(values []string) string {
+	if len(values) == 0 {
+		return "{}"
+	}
+	quoted := make([]string, len(values))
+	for i, value := range values {
+		escaped := strings.ReplaceAll(value, `\`, `\\`)
+		escaped = strings.ReplaceAll(escaped, `"`, `\"`)
+		quoted[i] = `"` + escaped + `"`
+	}
+	return "{" + strings.Join(quoted, ",") + "}"
+}
