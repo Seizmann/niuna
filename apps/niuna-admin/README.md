@@ -115,3 +115,7 @@ open-redirect surface.
   <strong>Niuna Console</strong> — built by
   <a href="https://github.com/SpritexAI">SpritexAI</a>
 </p>
+
+<p align="center">
+  🚀 Launching on <a href="https://www.producthunt.com/products/rexio-niuna">Product Hunt</a> — December 26, 2026
+</p>

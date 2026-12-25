@@ -15,6 +15,20 @@
   <a href="https://github.com/Seizmann/niuna/actions/workflows/backend.yml"><img src="https://github.com/Seizmann/niuna/actions/workflows/backend.yml/badge.svg" alt="Backend"></a>
   <a href="https://github.com/Seizmann/niuna/actions/workflows/security.yml"><img src="https://github.com/Seizmann/niuna/actions/workflows/security.yml/badge.svg" alt="Security"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
+  <a href="https://www.producthunt.com/products/rexio-niuna"><img src="https://img.shields.io/badge/Product%20Hunt-launching%20Dec%2026%2C%202026-FF6154.svg" alt="Launching on Product Hunt on December 26, 2026"></a>
+</p>
+
+<p align="center">
+  <a href="https://www.producthunt.com/products/rexio-niuna">
+    <img src="assets/product-hunt-launch.svg" alt="RexiO Niuna — launching on Product Hunt on December 26, 2026. AI code review that fixes, approves and merges PRs. Support the launch with an upvote." width="100%">
+  </a>
+</p>
+
+<p align="center">
+  🚀 <strong>RexiO Niuna launches on
+  <a href="https://www.producthunt.com/products/rexio-niuna">Product Hunt</a> on December 26, 2026</strong> —
+  <em>AI code review that fixes, approves and merges PRs.</em><br>
+  Follow the launch page and support us with an upvote on launch day.
 </p>
 
 > [!NOTE]

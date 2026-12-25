@@ -114,3 +114,7 @@ only — no secrets on Vercel. Merges to `main` deploy automatically.
   <a href="https://github.com/SpritexAI">SpritexAI</a> ·
   <a href="https://niuna.rexio.pro">niuna.rexio.pro</a>
 </p>
+
+<p align="center">
+  🚀 Launching on <a href="https://www.producthunt.com/products/rexio-niuna">Product Hunt</a> — December 26, 2026
+</p>
