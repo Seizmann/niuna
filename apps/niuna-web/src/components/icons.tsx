@@ -71,3 +71,30 @@ export const ShieldIcon = ({ size = 22 }: IconProps) => (
 export const ArrowIcon = ({ size = 17 }: IconProps) => (
   <svg {...base(size)} strokeWidth={2.2}><path d="M4 12h15m0 0-6-6m6 6-6 6" /></svg>
 );
+export const ChevronLeftIcon = ({ size = 16 }: IconProps) => (
+  <svg {...base(size)} strokeWidth={2}><path d="m14.5 5.5-6.5 6.5 6.5 6.5" /></svg>
+);
+export const ChevronRightIcon = ({ size = 16 }: IconProps) => (
+  <svg {...base(size)} strokeWidth={2}><path d="m9.5 5.5 6.5 6.5-6.5 6.5" /></svg>
+);
+export const ChevronDownIcon = ({ size = 16 }: IconProps) => (
+  <svg {...base(size)} strokeWidth={2}><path d="m5.5 9.5 6.5 6.5 6.5-6.5" /></svg>
+);
+export const SearchIcon = ({ size = 16 }: IconProps) => (
+  <svg {...base(size)}><circle cx="11" cy="11" r="6.5" /><path d="m20.5 20.5-4.6-4.6" /></svg>
+);
+export const CloseIcon = ({ size = 16 }: IconProps) => (
+  <svg {...base(size)} strokeWidth={2}><path d="m6 6 12 12M18 6 6 18" /></svg>
+);
+export const PlusIcon = ({ size = 16 }: IconProps) => (
+  <svg {...base(size)} strokeWidth={2}><path d="M12 5v14M5 12h14" /></svg>
+);
+export const ExternalIcon = ({ size = 15 }: IconProps) => (
+  <svg {...base(size)}><path d="M14 4h6v6M20 4l-9 9" /><path d="M19 13.5V19a1.5 1.5 0 0 1-1.5 1.5h-12A1.5 1.5 0 0 1 4 19V7a1.5 1.5 0 0 1 1.5-1.5H11" /></svg>
+);
+export const AlertIcon = ({ size = 18 }: IconProps) => (
+  <svg {...base(size)}><path d="M12 4 21 20H3Z" /><path d="M12 10v4.4M12 17.2h.01" strokeWidth={2.2} /></svg>
+);
+export const BoltIcon = ({ size = 18 }: IconProps) => (
+  <svg {...base(size)}><path d="M13 2.5 4.5 13.5H11L9.5 21.5 18.5 10H12L13 2.5Z" /></svg>
+);

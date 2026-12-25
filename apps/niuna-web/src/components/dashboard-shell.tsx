@@ -3,7 +3,7 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useState, useSyncExternalStore, type ReactNode } from "react";
 
 import {
   DashboardProvider,
@@ -12,27 +12,65 @@ import {
   SignInPrompt,
   useDashboard,
 } from "@/components/dashboard-provider";
+import { ToastProvider, UsageMeter } from "@/components/dashboard-ui";
 import { Avatar } from "@/components/avatar";
-import { CardIcon, FolderIcon, GearIcon, GridIcon } from "@/components/icons";
+import {
+  BoltIcon,
+  BookIcon,
+  CardIcon,
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  FolderIcon,
+  GearIcon,
+  GridIcon,
+} from "@/components/icons";
 import { formatDate, planLabel } from "@/lib/api";
 
-const NAV = [
-  { href: "/dashboard", label: "Overview", short: "Overview", Icon: GridIcon },
-  { href: "/dashboard/repositories", label: "Repositories", short: "Repos", Icon: FolderIcon },
-  { href: "/dashboard/billing", label: "Billing", short: "Billing", Icon: CardIcon },
-  { href: "/dashboard/settings", label: "Settings", short: "Settings", Icon: GearIcon },
-];
+const SIDEBAR_KEY = "niuna.dashboard.sidebar";
+const SIDEBAR_EVENT = "niuna:sidebar";
+
+/**
+ * Collapsed state lives in localStorage (persisted preference), with
+ * an auto-collapsed rail on tablet widths until the user chooses.
+ * Read through useSyncExternalStore so SSR renders expanded and the
+ * client snapshot applies without a setState-in-effect cascade.
+ */
+function sidebarSnapshot(): boolean {
+  const stored = window.localStorage.getItem(SIDEBAR_KEY);
+  if (stored) return stored === "collapsed";
+  return window.innerWidth < 1024 && window.innerWidth > 760;
+}
+
+function subscribeSidebar(onChange: () => void): () => void {
+  window.addEventListener(SIDEBAR_EVENT, onChange);
+  window.addEventListener("storage", onChange);
+  window.addEventListener("resize", onChange);
+  return () => {
+    window.removeEventListener(SIDEBAR_EVENT, onChange);
+    window.removeEventListener("storage", onChange);
+    window.removeEventListener("resize", onChange);
+  };
+}
+
+interface NavItem {
+  href: string;
+  label: string;
+  short: string;
+  Icon: (props: { size?: number }) => ReactNode;
+  count?: number;
+}
 
 const TITLES: Record<string, [string, string]> = {
-  "/dashboard": ["Overview", "niuna.rexio.pro/dashboard"],
-  "/dashboard/repositories": ["Repositories", "Per-repository settings"],
+  "/dashboard": ["Overview", "Your installation at a glance"],
+  "/dashboard/repositories": ["Repositories", "Per-repository review settings"],
   "/dashboard/billing": ["Billing", "Plan, usage and invoices"],
   "/dashboard/settings": ["Settings", "Account and installations"],
 };
 
 function DashboardShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
-  const [title, defaultCrumb] = TITLES[pathname] ?? TITLES["/dashboard"];
+  const [title, defaultSub] = TITLES[pathname] ?? TITLES["/dashboard"];
   const {
     user,
     overview,
@@ -44,15 +82,59 @@ function DashboardShell({ children }: { children: ReactNode }) {
     refresh,
   } = useDashboard();
   const [menuOpen, setMenuOpen] = useState(false);
+  const collapsed = useSyncExternalStore(
+    subscribeSidebar,
+    sidebarSnapshot,
+    () => false,
+  );
+
+  const toggleSidebar = () => {
+    window.localStorage.setItem(
+      SIDEBAR_KEY,
+      collapsed ? "expanded" : "collapsed",
+    );
+    window.dispatchEvent(new Event(SIDEBAR_EVENT));
+    setMenuOpen(false);
+  };
 
   const usage = overview?.usage ?? null;
   const plan = overview?.plan ?? selected?.plan ?? null;
-  const crumb =
+  const sub =
     pathname === "/dashboard/repositories" && overview
       ? `${overview.repositories.active} active of ${
           overview.repositories.limit ?? "unlimited"
-        } on the ${planLabel(plan)} plan`
-      : defaultCrumb;
+        } on the ${planLabel(plan)} plan · ${overview.repositories.total} connected`
+      : defaultSub;
+
+  const navSections: Array<{ section: string; items: NavItem[] }> = [
+    {
+      section: "Workspace",
+      items: [
+        { href: "/dashboard", label: "Overview", short: "Overview", Icon: GridIcon },
+        {
+          href: "/dashboard/repositories",
+          label: "Repositories",
+          short: "Repos",
+          Icon: FolderIcon,
+          count: overview?.repositories.total,
+        },
+      ],
+    },
+    {
+      section: "Account",
+      items: [
+        { href: "/dashboard/billing", label: "Billing", short: "Billing", Icon: CardIcon },
+        {
+          href: "/dashboard/settings",
+          label: "Settings",
+          short: "Settings",
+          Icon: GearIcon,
+          count: installations.length > 0 ? installations.length : undefined,
+        },
+      ],
+    },
+  ];
+  const flatNav = navSections.flatMap((group) => group.items);
 
   let content: ReactNode;
   if (loading && !overview) {
@@ -65,20 +147,49 @@ function DashboardShell({ children }: { children: ReactNode }) {
     content = children;
   }
 
+  const accountName = selected?.account_login ?? user?.login ?? "Niuna";
+  const accountSub = selected
+    ? `${selected.account_type === "organization" ? "Org" : "Personal"} · ${planLabel(selected.plan)}`
+    : "No installation yet";
+
   return (
-    <div className="dash">
+    <div className={`dash${collapsed ? " dash-collapsed" : ""}`}>
       <aside className="sidebar">
-        <Link className="logo" href="/" aria-label="RexiO Niuna home">
-          <Image src="/niuna-avatar.png" alt="" width={34} height={34} />
-          RexiO Niuna
-        </Link>
+        <div className="side-brand">
+          <Link className="logo" href="/" aria-label="RexiO Niuna home">
+            <Image src="/niuna-avatar.png" alt="" width={30} height={30} />
+            {!collapsed ? (
+              <span className="brand-text">
+                <b>RexiO Niuna</b>
+                <span>Dashboard</span>
+              </span>
+            ) : null}
+          </Link>
+          <button
+            type="button"
+            className="icon-btn side-toggle"
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            aria-expanded={!collapsed}
+            title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
+            onClick={toggleSidebar}
+          >
+            {collapsed ? <ChevronRightIcon size={16} /> : <ChevronLeftIcon size={16} />}
+          </button>
+        </div>
+
         <div className="install-wrap">
           <button
             className="install-switch"
             type="button"
-            aria-label="Switch installation"
+            aria-label={
+              installations.length > 1
+                ? `Switch installation, current ${accountName}`
+                : `Installation ${accountName}`
+            }
             aria-haspopup={installations.length > 1 ? "listbox" : undefined}
             aria-expanded={installations.length > 1 ? menuOpen : undefined}
+            data-label={collapsed ? accountName : undefined}
+            title={collapsed ? accountName : undefined}
             onClick={() => {
               if (installations.length > 1) setMenuOpen((open) => !open);
             }}
@@ -86,16 +197,19 @@ function DashboardShell({ children }: { children: ReactNode }) {
             <Avatar
               login={selected?.account_login ?? user?.login}
               avatarUrl={selected ? null : user?.avatar_url}
+              size={32}
             />
-            <span>
-              <b>{selected?.account_login ?? user?.login ?? "Niuna"}</b>
-              <small>
-                {selected
-                  ? `${selected.account_type === "organization" ? "Organization" : "Personal"} · ${planLabel(selected.plan)} plan`
-                  : "No installation yet"}
-              </small>
-            </span>
-            <span className="chev" aria-hidden="true">⌄</span>
+            {!collapsed ? (
+              <>
+                <span className="install-text">
+                  <b>{accountName}</b>
+                  <small>{accountSub}</small>
+                </span>
+                {installations.length > 1 ? (
+                  <ChevronDownIcon size={15} />
+                ) : null}
+              </>
+            ) : null}
           </button>
           {menuOpen && installations.length > 1 ? (
             <div className="install-menu" role="listbox" aria-label="Installations">
@@ -110,14 +224,14 @@ function DashboardShell({ children }: { children: ReactNode }) {
                     selectInstallation(installation.id);
                   }}
                 >
-                  <Avatar login={installation.account_login} />
-                  <span>
+                  <Avatar login={installation.account_login} size={28} />
+                  <span className="install-text">
                     <b>{installation.account_login}</b>
                     <small>
                       {installation.account_type === "organization"
-                        ? "Organization"
+                        ? "Org"
                         : "Personal"}{" "}
-                      · {planLabel(installation.plan)} plan
+                      · {planLabel(installation.plan)}
                     </small>
                   </span>
                 </button>
@@ -125,64 +239,139 @@ function DashboardShell({ children }: { children: ReactNode }) {
             </div>
           ) : null}
         </div>
+
         <nav className="side-nav" aria-label="Dashboard">
-          {NAV.map(({ href, label, Icon }) => (
-            <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined}>
-              <Icon size={19} /> {label}
-            </Link>
+          {navSections.map((group) => (
+            <div key={group.section} className="side-group">
+              {!collapsed ? <div className="side-section">{group.section}</div> : null}
+              {group.items.map(({ href, label, Icon, count }) => (
+                <Link
+                  key={href}
+                  href={href}
+                  aria-current={pathname === href ? "page" : undefined}
+                  data-label={collapsed ? label : undefined}
+                  title={collapsed ? label : undefined}
+                  onClick={() => setMenuOpen(false)}
+                >
+                  <Icon size={19} />
+                  {!collapsed ? <span className="side-label">{label}</span> : null}
+                  {!collapsed && count !== undefined ? (
+                    <span className="side-count mono">{count}</span>
+                  ) : null}
+                </Link>
+              ))}
+            </div>
           ))}
         </nav>
-        {usage ? (
+
+        {usage && !collapsed ? (
           <div className="side-usage">
-            <span className="mono">Usage this cycle</span>
-            <b>{usage.used} / {usage.limit} reviews</b>
-            <div
-              className="progress"
-              role="img"
-              aria-label={`${usage.used} of ${usage.limit} reviews used`}
-            >
-              <i style={{ width: `${Math.min(100, (usage.used / usage.limit) * 100)}%` }} />
+            <div className="side-usage-head">
+              <span className="mono">Usage this cycle</span>
+              <b className="mono">
+                {usage.used} / {usage.limit}
+              </b>
             </div>
+            <UsageMeter
+              used={usage.used}
+              limit={usage.limit}
+              label={`${usage.used} of ${usage.limit} reviews used`}
+            />
             <small>Resets {formatDate(usage.resets_at)}</small>
           </div>
         ) : null}
+
         {plan !== "paid" ? (
-          <div className="side-pro">
-            <span className="pro-tag">Pro</span>
-            <b>500 reviews / month</b>
-            <p>Unlimited repositories</p>
-            <Link className="btn btn-primary" href="/dashboard/billing">Upgrade — $9/mo</Link>
-          </div>
+          collapsed ? (
+            <Link
+              className="side-pro-rail"
+              href="/dashboard/billing"
+              data-label="Upgrade to Pro"
+              title="Upgrade to Pro"
+              aria-label="Upgrade to Pro"
+            >
+              <BoltIcon size={19} />
+            </Link>
+          ) : (
+            <div className="side-pro">
+              <span className="pro-tag">Pro</span>
+              <b>500 reviews / month</b>
+              <p>Unlimited repositories, stronger model</p>
+              <Link className="btn btn-primary" href="/dashboard/billing">
+                Upgrade — $9/mo
+              </Link>
+            </div>
+          )
         ) : null}
-        <p className="side-copy">© 2026 SpritexAI</p>
+
+        <div className="side-user">
+          <Avatar login={user?.login} avatarUrl={user?.avatar_url} size={32} />
+          {!collapsed ? (
+            <span className="install-text">
+              <b>{user?.display_name ?? user?.login ?? "Guest"}</b>
+              <small>
+                <span className="owner-dot" aria-hidden="true" />
+                {user?.login ? `@${user.login}` : "Not signed in"} · {planLabel(plan)}
+              </small>
+            </span>
+          ) : null}
+        </div>
+        {!collapsed ? <p className="side-copy">© 2026 SpritexAI</p> : null}
       </aside>
 
       <div className="dash-main">
         <div className="mobile-head">
           <Link className="logo" href="/" aria-label="RexiO Niuna home">
-            <Image src="/niuna-avatar.png" alt="" width={30} height={30} />
+            <Image src="/niuna-avatar.png" alt="" width={28} height={28} />
             RexiO Niuna
           </Link>
-          <span className="free-chip-mobile">{planLabel(plan)}</span>
+          <span className="mobile-head-right">
+            <span className={`dash-chip ${plan === "paid" ? "dash-chip-pro" : "dash-chip-free"}`}>
+              {planLabel(plan)}
+            </span>
+            <Avatar login={user?.login} avatarUrl={user?.avatar_url} size={28} />
+          </span>
         </div>
         <header className="topbar">
-          <div>
-            <h1>{title}</h1>
-            <p className="crumb">{crumb}</p>
+          <nav className="crumb" aria-label="Breadcrumb">
+            <span className="crumb-root">Dashboard</span>
+            <span className="crumb-sep" aria-hidden="true">/</span>
+            <b>{title}</b>
+          </nav>
+          <div className="topbar-actions">
+            <Link className="topbar-link" href="/docs">
+              <BookIcon size={16} /> Docs
+            </Link>
+            <span className={`dash-chip ${plan === "paid" ? "dash-chip-pro" : "dash-chip-free"}`}>
+              {planLabel(plan)} plan
+            </span>
+            <span className="user-chip">
+              <Avatar login={user?.login} avatarUrl={user?.avatar_url} size={26} />
+              <span className="user-chip-name">{user?.login ?? "Guest"}</span>
+            </span>
           </div>
-          <span className="plan-badge">{planLabel(plan)} plan</span>
-          <span className="user-chip">
-            <Avatar login={user?.login} avatarUrl={user?.avatar_url} size={28} />{" "}
-            {user?.login ?? "Guest"}
-          </span>
         </header>
-        <div className="dash-content">{content}</div>
+        <main className="dash-content">
+          <div className="page-head">
+            <div>
+              <h1>{title}</h1>
+              <p className="page-sub">{sub}</p>
+            </div>
+          </div>
+          {content}
+        </main>
       </div>
 
       <nav className="bottom-nav" aria-label="Dashboard">
-        {NAV.map(({ href, short, Icon }) => (
-          <Link key={href} href={href} aria-current={pathname === href ? "page" : undefined}>
-            <Icon size={23} />
+        {flatNav.map(({ href, short, Icon }) => (
+          <Link
+            key={href}
+            href={href}
+            aria-current={pathname === href ? "page" : undefined}
+          >
+            <span className="bottom-nav-icon">
+              <Icon size={21} />
+            </span>
             {short}
           </Link>
         ))}
@@ -194,8 +383,10 @@ function DashboardShell({ children }: { children: ReactNode }) {
 /** Client shell for the dashboard; the route layout adds noindex metadata. */
 export function DashboardShellLayout({ children }: { children: ReactNode }) {
   return (
-    <DashboardProvider>
-      <DashboardShell>{children}</DashboardShell>
-    </DashboardProvider>
+    <ToastProvider>
+      <DashboardProvider>
+        <DashboardShell>{children}</DashboardShell>
+      </DashboardProvider>
+    </ToastProvider>
   );
 }

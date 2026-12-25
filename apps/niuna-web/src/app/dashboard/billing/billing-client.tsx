@@ -1,15 +1,27 @@
 "use client";
 
+import Link from "next/link";
+import { useEffect, useState } from "react";
+
 import {
   ErrorPanel,
-  LoadingPanel,
   NoInstallationPanel,
   SignInPrompt,
   useApiData,
   useDashboard,
 } from "@/components/dashboard-provider";
-import { useEffect, useState } from "react";
-
+import {
+  SkeletonCards,
+  StatusPill,
+  UsageMeter,
+  useToast,
+} from "@/components/dashboard-ui";
+import {
+  AlertIcon,
+  CardIcon,
+  CheckIcon,
+  ChevronRightIcon,
+} from "@/components/icons";
 import {
   createPolarCheckout,
   createPolarPortal,
@@ -18,8 +30,17 @@ import {
   planLabel,
 } from "@/lib/api";
 
+const PRO_FEATURES = [
+  "500 reviews / month",
+  "Unlimited repositories",
+  "Stronger review model",
+  "English + Bangla reviews",
+  "Cancel anytime",
+];
+
 export function BillingClient() {
   const { selected } = useDashboard();
+  const toast = useToast();
   const { data, loading, error, reload } = useApiData(
     fetchBilling,
     selected?.id ?? null,
@@ -39,7 +60,7 @@ export function BillingClient() {
   }, []);
 
   if (loading && !data) {
-    return <LoadingPanel label="Loading billing…" />;
+    return <SkeletonCards label="Loading billing" />;
   }
   if (error?.isUnauthorized) {
     return <SignInPrompt returnTo="/dashboard/billing" />;
@@ -53,6 +74,9 @@ export function BillingClient() {
   const { plan, usage, subscription } = data;
   const checkoutAvailable = data.polar_checkout_available;
   const portalAvailable = data.polar_portal_available;
+  const usagePercent =
+    usage.limit > 0 ? Math.min(100, Math.round((usage.used / usage.limit) * 100)) : 0;
+
   async function go(kind: "checkout" | "portal") {
     setBusy(kind);
     setActionError(null);
@@ -64,88 +88,137 @@ export function BillingClient() {
       window.location.assign(url);
     } catch (err) {
       setBusy(null);
-      setActionError(
-        err instanceof Error ? err.message : "Billing request failed. Try again.",
-      );
+      const message =
+        err instanceof Error ? err.message : "Billing request failed. Try again.";
+      setActionError(message);
+      toast(message, "danger");
     }
   }
 
   return (
     <>
       {checkoutSuccess ? (
-        <p className="limit-note" style={{ marginTop: 0 }} role="status">
-          <b>Checkout complete — welcome to Pro</b>
-          {plan === "paid"
-            ? "Pro is active on this installation."
-            : "Payment received; Pro activates within a few seconds. Refresh if it has not appeared yet."}
+        <p className="notice notice-ok" role="status">
+          <CheckIcon size={16} />
+          <span>
+            <b>Checkout complete — welcome to Pro.</b>{" "}
+            {plan === "paid"
+              ? "Pro is active on this installation."
+              : "Payment received; Pro activates within a few seconds. Refresh if it has not appeared yet."}
+          </span>
         </p>
-      ) : !checkoutAvailable ? (
-        <p className="limit-note" style={{ marginTop: 0 }} role="note">
-          <b>Polar checkout is not connected yet</b>
-          Your plan and usage below are live. Upgrading opens once Polar
-          checkout is configured — no charges have been made.
+      ) : !checkoutAvailable && plan !== "paid" ? (
+        <p className="notice notice-warn" role="note">
+          <AlertIcon size={16} />
+          <span>
+            <b>Polar checkout is not connected yet.</b> Your plan and usage
+            below are live. Upgrading opens once Polar checkout is configured
+            — no charges have been made.
+          </span>
         </p>
       ) : null}
       {actionError ? (
-        <p className="limit-note" role="alert">
-          <b>Billing action failed</b>
-          {actionError}
+        <p className="notice notice-danger" role="alert">
+          <AlertIcon size={16} />
+          <span>
+            <b>Billing action failed.</b> {actionError}
+          </span>
         </p>
       ) : null}
+
       <div className="two-col">
         <section className="panel" aria-labelledby="current-plan">
-          <p className="panel-sub" id="current-plan">Current plan</p>
+          <div className="card-head">
+            <div>
+              <h2 id="current-plan">Current plan</h2>
+              <p className="panel-sub">
+                {data.installation.account_login} ·{" "}
+                {data.installation.account_type === "organization"
+                  ? "Organization"
+                  : "Personal"}{" "}
+                installation
+              </p>
+            </div>
+            <span className={`dash-chip ${plan === "paid" ? "dash-chip-pro" : "dash-chip-free"}`}>
+              {planLabel(plan)}
+            </span>
+          </div>
           <div className="current-plan">
             <b>{planLabel(plan)}</b>
-            <span className="status">
-              {subscription ? subscription.status : "Active"}
-            </span>
+            <StatusPill tone={subscription?.status === "past_due" ? "danger" : "ok"}>
+              {subscription ? subscription.status.replaceAll("_", " ") : "Active"}
+            </StatusPill>
           </div>
           <p className="muted">
             {plan === "paid"
               ? "Unlimited repositories · 500 reviews / month"
               : "2 repositories · 50 reviews / month"}
           </p>
-          <div className="usage-line">
-            <span>Usage this cycle</span>
-            <span className="mono">{usage.used} / {usage.limit}</span>
-          </div>
-          <div
-            className="progress"
-            role="img"
-            aria-label={`${usage.used} of ${usage.limit} reviews used`}
-          >
-            <i style={{ width: `${Math.min(100, (usage.used / usage.limit) * 100)}%` }} />
-          </div>
-          <p className="muted mono" style={{ fontSize: 12.5 }}>
-            Cycle resets {formatDate(usage.resets_at)} · counted from{" "}
-            {plan === "paid" ? "billing date" : "install date"}
+          <UsageMeter
+            used={usage.used}
+            limit={usage.limit}
+            label={`${usage.used} of ${usage.limit} reviews used`}
+          />
+          <p className="muted" style={{ fontSize: 13 }}>
+            {usage.used} of {usage.limit} reviews used ({usagePercent}%) ·
+            cycle resets {formatDate(usage.resets_at)}, counted from the{" "}
+            {plan === "paid" ? "billing date" : "install date"}.
           </p>
-          <p className="muted" style={{ marginTop: 22 }}>
-            {subscription
-              ? `Subscription via ${subscription.provider}${
-                  subscription.current_period_end
-                    ? ` · current period ends ${formatDate(subscription.current_period_end)}`
-                    : ""
-                }${subscription.cancel_at_period_end ? " · cancels at period end" : ""}.`
-              : "No payment method on file. Upgrade anytime; cancel anytime."}
-          </p>
+          <dl className="detail-list">
+            <div>
+              <dt>Cycle</dt>
+              <dd>
+                {formatDate(usage.cycle_start)} – {formatDate(usage.cycle_end)}
+              </dd>
+            </div>
+            <div>
+              <dt>Subscription</dt>
+              <dd>
+                {subscription
+                  ? `Via ${subscription.provider}`
+                  : "No payment method on file"}
+              </dd>
+            </div>
+            {subscription?.current_period_end ? (
+              <div>
+                <dt>Current period ends</dt>
+                <dd>
+                  {formatDate(subscription.current_period_end)}
+                  {subscription.cancel_at_period_end
+                    ? " · cancels at period end"
+                    : ""}
+                </dd>
+              </div>
+            ) : null}
+          </dl>
         </section>
 
         <section className="go-pro" aria-labelledby="pro-plan">
-          <span className="popular">Most popular</span>
+          <span className="popular">{plan === "paid" ? "Pro active" : "Most popular"}</span>
           <h2 id="pro-plan">Pro</h2>
-          <p className="price">$9 <small>/ month per installation</small></p>
+          <p className="price">
+            $9 <small>/ month per installation</small>
+          </p>
           <ul>
-            {["500 reviews / month", "Unlimited repositories", "Stronger review model"].map((f) => (
-              <li key={f}><span aria-hidden="true">+</span>{f}</li>
+            {PRO_FEATURES.map((feature) => (
+              <li key={feature}>
+                <span aria-hidden="true"><CheckIcon size={14} /></span>
+                {feature}
+              </li>
             ))}
           </ul>
           <button
             type="button"
             className="btn btn-primary"
             disabled={!checkoutAvailable || plan === "paid" || busy !== null}
-            onClick={() => go("checkout")}
+            title={
+              plan === "paid"
+                ? "Pro is already active on this installation"
+                : !checkoutAvailable
+                  ? "Polar checkout is not connected yet"
+                  : undefined
+            }
+            onClick={() => void go("checkout")}
           >
             {plan === "paid"
               ? "Pro is active on this installation"
@@ -155,13 +228,18 @@ export function BillingClient() {
                   ? "Upgrade to Pro — secure checkout by Polar"
                   : "Upgrade to Pro — checkout launching soon"}
           </button>
+          <small>Secure checkout by Polar · VAT included · cancel anytime</small>
         </section>
       </div>
 
       <div className="two-col">
         <section className="panel" aria-labelledby="manage">
           <h2 id="manage">Manage subscription</h2>
-          <p className="panel-sub">Once on Pro, manage everything here</p>
+          <p className="panel-sub">
+            {portalAvailable
+              ? "Payment, invoices and cancellation live in the Polar portal"
+              : "Available once a Pro subscription exists"}
+          </p>
           {[
             [
               "Payment method",
@@ -175,20 +253,27 @@ export function BillingClient() {
                 ? `${formatDate(subscription.current_period_end)} · $9.00`
                 : "Available after upgrading to Pro",
             ],
-            ["Cancel subscription", "Keeps Pro until cycle end"],
+            ["Cancel subscription", "Keeps Pro until the cycle ends"],
           ].map(([title, detail]) => (
             <button
               key={title}
               type="button"
               className="list-row"
               disabled={!portalAvailable || busy !== null}
-              onClick={() => go("portal")}
+              title={
+                !portalAvailable
+                  ? "The Polar customer portal opens after your first Pro payment"
+                  : undefined
+              }
+              onClick={() => void go("portal")}
             >
               <span>
                 <b>{title}</b>
                 <small>{busy === "portal" ? "Opening Polar portal…" : detail}</small>
               </span>
-              <span className="chev" aria-hidden="true">›</span>
+              <span className="chev" aria-hidden="true">
+                <ChevronRightIcon size={16} />
+              </span>
             </button>
           ))}
         </section>
@@ -196,17 +281,33 @@ export function BillingClient() {
         <section className="panel" aria-labelledby="invoices">
           <h2 id="invoices">Invoices</h2>
           <p className="panel-sub">Issued by Polar as merchant of record</p>
-          <p className="muted">
-            {subscription
-              ? "Invoices and receipts are available in the Polar customer portal (Manage subscription above)."
-              : "No invoices yet. They will be available in the Polar customer portal after your first Pro payment."}
-          </p>
+          <div className="empty-state" style={{ padding: "26px 12px" }}>
+            <span className="empty-mark">
+              <CardIcon size={24} />
+            </span>
+            <h3>{subscription ? "Invoices in the Polar portal" : "No invoices yet"}</h3>
+            <p>
+              {subscription
+                ? "Invoices and receipts are available in the Polar customer portal (Manage subscription)."
+                : "They will be available in the Polar customer portal after your first Pro payment."}
+            </p>
+            {subscription && portalAvailable ? (
+              <button
+                type="button"
+                className="btn btn-outline btn-small"
+                disabled={busy !== null}
+                onClick={() => void go("portal")}
+              >
+                {busy === "portal" ? "Opening Polar portal…" : "Open Polar portal"}
+              </button>
+            ) : null}
+          </div>
         </section>
       </div>
 
       <p className="billing-note">
-        Prices in USD. VAT / sales tax calculated at checkout by Polar. Refunds follow the policy
-        at niuna.rexio.pro/refund.
+        Prices in USD. VAT / sales tax is calculated at checkout by Polar.
+        Refunds follow the policy at <Link href="/refund">niuna.rexio.pro/refund</Link>.
       </p>
     </>
   );

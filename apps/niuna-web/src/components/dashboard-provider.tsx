@@ -9,7 +9,8 @@ import {
   type ReactNode,
 } from "react";
 
-import { GithubIcon } from "@/components/icons";
+import { AlertIcon, GithubIcon, PlusIcon } from "@/components/icons";
+import { EmptyState, SkeletonCards } from "@/components/dashboard-ui";
 import {
   ApiError,
   fetchOverview,
@@ -170,33 +171,36 @@ export function SignInPrompt({ returnTo }: { returnTo: string }) {
   const { authError } = useDashboard();
   return (
     <section className="panel state-panel" aria-labelledby="sign-in-title">
-      <h2 id="sign-in-title">Sign in to your dashboard</h2>
-      <p className="panel-sub">
+      <EmptyState
+        icon={<GithubIcon size={24} />}
+        title="Sign in to your dashboard"
+        action={
+          <a className="btn btn-primary" href={signInUrl(returnTo)}>
+            <GithubIcon size={16} /> Sign in with GitHub
+          </a>
+        }
+      >
         Niuna accounts are GitHub accounts — there is no separate password.
-      </p>
+        We read your GitHub installations to show your dashboard; your code
+        is never stored.
+      </EmptyState>
       {authError ? (
-        <p className="limit-note" role="alert">
-          <b>Sign-in did not finish</b>
-          {authError}
+        <p className="notice notice-warn" role="alert">
+          <AlertIcon size={16} />
+          <span>
+            <b>Sign-in did not finish.</b> {authError}
+          </span>
         </p>
       ) : null}
-      <a className="btn btn-primary" href={signInUrl(returnTo)}>
-        <GithubIcon size={16} /> Sign in with GitHub
-      </a>
-      <p className="form-note">
-        We read your GitHub installations to show your dashboard. Your code is
-        never stored.
-      </p>
+      <span id="sign-in-title" className="sr-only">
+        Sign in to your dashboard
+      </span>
     </section>
   );
 }
 
 export function LoadingPanel({ label = "Loading your dashboard…" }: { label?: string }) {
-  return (
-    <section className="panel state-panel" aria-busy="true">
-      <p className="muted">{label}</p>
-    </section>
-  );
+  return <SkeletonCards label={label} />;
 }
 
 export function ErrorPanel({
@@ -208,11 +212,18 @@ export function ErrorPanel({
 }) {
   return (
     <section className="panel state-panel" role="alert">
-      <h2>Something went wrong</h2>
-      <p className="panel-sub">{error.message}</p>
-      <button type="button" className="btn btn-dark" onClick={onRetry}>
-        Try again
-      </button>
+      <EmptyState
+        warn
+        icon={<AlertIcon size={24} />}
+        title="Something went wrong"
+        action={
+          <button type="button" className="btn btn-dark" onClick={onRetry}>
+            Try again
+          </button>
+        }
+      >
+        {error.message}
+      </EmptyState>
     </section>
   );
 }
@@ -221,18 +232,23 @@ export function ErrorPanel({
 export function NoInstallationPanel() {
   return (
     <section className="panel state-panel" aria-labelledby="install-title">
-      <h2 id="install-title">Install Niuna on GitHub</h2>
-      <p className="panel-sub">
-        Your account has no Niuna installation yet. Install the GitHub App on
-        your account or organization, then sign in again so the dashboard can
-        pick it up.
-      </p>
-      <a className="btn btn-primary" href={GITHUB_APP_URL}>
-        <GithubIcon size={16} /> Install RexiO Niuna
-      </a>
-      <p className="form-note">
-        Free plan: 2 repositories, 50 reviews a month. Code is never stored.
-      </p>
+      <EmptyState
+        icon={<PlusIcon size={24} />}
+        title="Install Niuna on GitHub"
+        action={
+          <a className="btn btn-primary" href={GITHUB_APP_URL}>
+            <GithubIcon size={16} /> Install RexiO Niuna
+          </a>
+        }
+      >
+        Your account has no Niuna installation yet. Install the GitHub App
+        on your account or organization, then sign in again so the
+        dashboard can pick it up. Free plan: 2 repositories, 50 reviews a
+        month. Code is never stored.
+      </EmptyState>
+      <span id="install-title" className="sr-only">
+        Install Niuna on GitHub
+      </span>
     </section>
   );
 }
