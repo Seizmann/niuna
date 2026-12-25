@@ -168,6 +168,10 @@ button{font:inherit;cursor:pointer}
 .check{width:20px;height:20px;border-radius:50%;background:#e3f6ee;color:#0a8a5f;display:grid;place-items:center;flex:none}
 .pro .check{background:rgba(16,185,129,.2);color:var(--emerald-bright)}
 .price-card .btn{width:100%;justify-content:center}
+.trial-note{display:flex;gap:10px;align-items:flex-start;margin-top:18px;padding:14px 16px;border-radius:12px;border:1px solid rgba(245,165,36,.45);background:rgba(245,165,36,.08);font-size:14px;line-height:1.55;color:#e8f2ec}
+.trial-note svg{flex:none;margin-top:1px;color:var(--amber)}
+.trial-note a{color:var(--emerald-bright);font-weight:500;white-space:nowrap}
+.trial-note a:hover{text-decoration:underline;text-underline-offset:3px}
 .btn-outline{border-color:#cfdcd3;color:#0c1712;background:#fff}
 .btn-outline:hover{border-color:var(--emerald)}
 @media(max-width:820px){.price-grid{grid-template-columns:1fr}}
@@ -459,6 +463,22 @@ footer a:hover{color:#fff}
 .list-row small{display:block;color:var(--muted);font-size:12.5px;margin-top:3px;line-height:1.5}
 .list-row .chev{color:#b7c6bc;flex:none;display:grid;place-items:center}
 .list-row:hover:not(:disabled) b{color:#0a8a5f}
+.trial-card{background:linear-gradient(135deg,var(--ink) 0%,var(--ink2) 70%);color:#fff;border:1px solid var(--ink2);border-radius:14px;padding:22px;min-width:0}
+.trial-card-head{display:flex;gap:14px;align-items:flex-start}
+.trial-mark{width:42px;height:42px;border-radius:12px;background:rgba(245,165,36,.16);color:var(--amber);display:grid;place-items:center;flex:none}
+.trial-card h2{font-size:20px;font-weight:600;letter-spacing:-.01em}
+.trial-sub{color:#a9beb2;font-size:14px;line-height:1.6;margin-top:5px;max-width:640px}
+.trial-chip{margin-left:auto;flex:none}
+.trial-steps{list-style:none;display:flex;gap:14px;flex-wrap:wrap;margin-top:18px}
+.trial-steps li{display:flex;align-items:center;gap:10px;flex:1 1 280px;min-width:0}
+.trial-step-num{width:24px;height:24px;border-radius:50%;border:1px solid var(--dark-line);color:var(--emerald-bright);font-family:var(--font-geist-mono),monospace;font-size:12px;display:grid;place-items:center;flex:none}
+.trial-step-btn{flex:1;justify-content:center;white-space:nowrap}
+.trial-card .btn-dark{background:rgba(255,255,255,.06);border-color:var(--dark-line);color:#fff}
+.trial-card .btn-dark:hover{background:rgba(255,255,255,.12)}
+.trial-actions{display:flex;margin-top:18px}
+.trial-actions .btn{justify-content:center}
+.trial-message{margin-top:16px}
+@media(max-width:760px){.trial-step-btn{white-space:normal;text-align:center}.trial-actions .btn{width:100%}}
 .billing-note{text-align:center;color:var(--muted);font-size:12.5px;line-height:1.7}
 .billing-note a{color:#067a52;text-decoration:underline;text-underline-offset:3px}
 .account-row{display:flex;gap:14px;align-items:center;margin:18px 0;min-width:0}

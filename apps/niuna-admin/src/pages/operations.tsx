@@ -16,6 +16,7 @@ import {
 } from "../components/ui";
 import {
   ApiError,
+  activeTrialsCount,
   asRecord,
   bool,
   fetchAdminBilling,
@@ -36,6 +37,7 @@ import {
   setInstallationBlocked,
   setUserBlocked,
   str,
+  trialBadge,
   type Json,
 } from "../lib/api";
 import type { Route } from "../lib/route";
@@ -246,6 +248,8 @@ export function OverviewPage({
   const proCount = num(plans, "paid");
   const freeCount = num(plans, "free");
   const usersTotal = num(users, "total");
+  // Star-trial KPI only when the backend reports it.
+  const activeTrials = activeTrialsCount(root, billing);
   const usersActive = num(users, "active");
   const usersBlocked = num(users, "blocked");
 
@@ -347,7 +351,7 @@ export function OverviewPage({
         </button>
       </PageHead>
 
-      <div className="kpi-grid kpi-grid-5">
+      <div className={`kpi-grid ${activeTrials !== undefined ? "kpi-grid-6" : "kpi-grid-5"}`}>
         <Kpi
           label="Installations"
           value={formatCount(installationsTotal)}
@@ -376,6 +380,13 @@ export function OverviewPage({
           }
         />
         <Kpi label="MRR" value={formatMoney(mrr)} sub={mrrSub} />
+        {activeTrials !== undefined && (
+          <Kpi
+            label="Active trials"
+            value={formatCount(activeTrials)}
+            sub="7-day Pro · star to claim"
+          />
+        )}
         <Kpi
           label="Users"
           value={formatCount(usersTotal)}
@@ -853,7 +864,12 @@ export function InstallationsPage({ initialSearch }: { initialSearch: string }) 
                         </div>
                       </td>
                       <td>
-                        <PlanChip plan={str(item, "plan")} />
+                        <span className="plan-cell">
+                          <PlanChip plan={str(item, "plan")} />
+                          {trialBadge(item) && (
+                            <span className="chip chip-trial">{trialBadge(item)}</span>
+                          )}
+                        </span>
                       </td>
                       <td className="usage-cell">
                         {/* List payload has 30-day reviews only; the
@@ -990,6 +1006,9 @@ function InstallationDrawer({
 
         <div className="drawer-chips">
           <PlanChip plan={str(merged, "plan")} />
+          {trialBadge(merged) && (
+            <span className="chip chip-trial">{trialBadge(merged)}</span>
+          )}
           <StatusPill status={str(merged, "status")} />
         </div>
 

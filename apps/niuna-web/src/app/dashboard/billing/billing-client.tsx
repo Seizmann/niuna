@@ -22,6 +22,7 @@ import {
   CheckIcon,
   ChevronRightIcon,
 } from "@/components/icons";
+import { TrialCard } from "@/components/trial-card";
 import {
   createPolarCheckout,
   createPolarPortal,
@@ -73,6 +74,11 @@ export function BillingClient() {
     return <NoInstallationPanel />;
   }
   const { plan, usage, subscription } = data;
+  // A running star trial makes the effective plan Pro while the
+  // stored plan stays Free; older backends omit both fields.
+  const effectivePlan = data.effective_plan ?? plan;
+  const trialActive = plan !== "paid" && data.trial?.active === true;
+  const currentPlanLabel = trialActive ? "Pro trial" : planLabel(effectivePlan);
   const checkoutAvailable = data.polar_checkout_available;
   const portalAvailable = data.polar_portal_available;
   const usagePercent =
@@ -127,6 +133,19 @@ export function BillingClient() {
         </p>
       ) : null}
 
+      <TrialCard
+        plan={plan}
+        trial={data.trial}
+        installationId={selected?.id ?? null}
+        checkoutAvailable={checkoutAvailable}
+        checkoutBusy={busy === "checkout"}
+        onUpgrade={() => void go("checkout")}
+        onClaimed={(claimed) => {
+          if (claimed) toast("7-day Pro trial active. Enjoy Pro!", "ok");
+          reload();
+        }}
+      />
+
       <div className="two-col">
         <section className="panel" aria-labelledby="current-plan">
           <div className="card-head">
@@ -140,18 +159,18 @@ export function BillingClient() {
                 installation
               </p>
             </div>
-            <span className={`dash-chip ${plan === "paid" ? "dash-chip-pro" : "dash-chip-free"}`}>
-              {planLabel(plan)}
+            <span className={`dash-chip ${effectivePlan === "paid" ? "dash-chip-pro" : "dash-chip-free"}`}>
+              {currentPlanLabel}
             </span>
           </div>
           <div className="current-plan">
-            <b>{planLabel(plan)}</b>
+            <b>{currentPlanLabel}</b>
             <StatusPill tone={subscription?.status === "past_due" ? "danger" : "ok"}>
               {subscription ? subscription.status.replaceAll("_", " ") : "Active"}
             </StatusPill>
           </div>
           <p className="muted">
-            {plan === "paid"
+            {effectivePlan === "paid"
               ? "Unlimited repositories · 500 reviews / month"
               : "2 repositories · 50 reviews / month"}
           </p>
@@ -162,8 +181,10 @@ export function BillingClient() {
           />
           <p className="muted" style={{ fontSize: 13 }}>
             {usage.used} of {usage.limit} reviews used ({usagePercent}%) ·
-            cycle resets {formatDate(usage.resets_at)}, counted from the{" "}
-            {plan === "paid" ? "billing date" : "install date"}.
+            cycle resets {formatDate(usage.resets_at)}
+            {trialActive
+              ? "."
+              : `, counted from the ${plan === "paid" ? "billing date" : "install date"}.`}
           </p>
           <dl className="detail-list">
             <div>
@@ -195,7 +216,9 @@ export function BillingClient() {
         </section>
 
         <section className="go-pro" aria-labelledby="pro-plan">
-          <span className="popular">{plan === "paid" ? "Pro active" : "Most popular"}</span>
+          <span className="popular">
+            {plan === "paid" ? "Pro active" : trialActive ? "Trial active" : "Most popular"}
+          </span>
           <h2 id="pro-plan">Pro</h2>
           <p className="price">
             $9 <small>/ month per installation</small>

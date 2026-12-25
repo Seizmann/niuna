@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   ApiError,
+  activeTrialsCount,
   fetchAdminOverview,
   fetchInstallations,
   fetchUsers,
@@ -15,6 +16,7 @@ import {
   setInstallationBlocked,
   signInUrl,
   str,
+  trialBadge,
 } from "./api";
 import { routeFromHash } from "./route";
 
@@ -164,5 +166,44 @@ describe("routeFromHash", () => {
     expect(routeFromHash("#/models")).toBe("models");
     expect(routeFromHash("")).toBe("overview");
     expect(routeFromHash("#/nope")).toBe("overview");
+  });
+});
+
+describe("star trial helpers", () => {
+  const now = new Date("2026-12-25T12:00:00Z");
+
+  it("badges a running trial from trial_active/trial_ends_at", () => {
+    expect(
+      trialBadge(
+        { trial_active: true, trial_ends_at: "2026-12-30T12:00:00Z" },
+        now,
+      ),
+    ).toBe("Trial · 5d left");
+    expect(trialBadge({ trial: { active: true, days_left: 7 } }, now)).toBe(
+      "Trial · 7d left",
+    );
+    // trial_ends_at alone (no active flag) still badges while future.
+    expect(trialBadge({ trial_ends_at: "2027-01-01T12:00:00Z" }, now)).toBe(
+      "Trial · 7d left",
+    );
+  });
+
+  it("hides the badge when absent or expired (old payloads unchanged)", () => {
+    expect(trialBadge({}, now)).toBeUndefined();
+    expect(
+      trialBadge(
+        { trial_active: false, trial_ends_at: "2026-12-01T12:00:00Z" },
+        now,
+      ),
+    ).toBeUndefined();
+    expect(trialBadge({ trial_ends_at: "2026-12-01T12:00:00Z" }, now)).toBeUndefined();
+  });
+
+  it("reads the active-trials KPI count wherever it is reported", () => {
+    expect(activeTrialsCount({ active_trials: 4 })).toBe(4);
+    expect(activeTrialsCount({ trials: { active: 2 } })).toBe(2);
+    expect(activeTrialsCount({}, { active_trials: 3 })).toBe(3);
+    expect(activeTrialsCount({})).toBeUndefined();
+    expect(activeTrialsCount({}, null)).toBeUndefined();
   });
 });
