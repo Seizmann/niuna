@@ -34,6 +34,7 @@ const PRO_FEATURES = [
   "500 reviews / month",
   "Unlimited repositories",
   "Stronger review model",
+  "Opt-in auto-approve + auto-merge",
   "English + Bangla reviews",
   "Cancel anytime",
 ];

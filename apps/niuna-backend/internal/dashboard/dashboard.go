@@ -44,6 +44,11 @@ var ErrNotFound = errors.New("not found")
 // exceed the free plan's active-repository limit.
 var ErrActiveRepoLimit = errors.New("free plan active repository limit reached")
 
+// ErrProFeatureRequired is returned when enabling a Pro-only autonomy
+// toggle (auto-approve or auto-merge) on a free-plan installation.
+// Disabling is always allowed, including after a downgrade.
+var ErrProFeatureRequired = errors.New("auto-approve and auto-merge require the Pro plan")
+
 // SessionLifetime is how long a dashboard session stays valid.
 const SessionLifetime = 30 * 24 * time.Hour
 
@@ -101,6 +106,12 @@ type Repository struct {
 	IgnorePaths        []string `json:"ignore_paths"`
 	CustomInstructions *string  `json:"custom_instructions"`
 	InstallationID     string   `json:"installation_id"`
+	// Autonomy boundaries (2026-12-25): per-repository opt-in
+	// toggles, all default false. AutoFix is Free and Pro;
+	// AutoApprove and AutoMerge are Pro only.
+	AutoFix     bool `json:"auto_fix"`
+	AutoApprove bool `json:"auto_approve"`
+	AutoMerge   bool `json:"auto_merge"`
 }
 
 // RecentReview is review metadata for the overview list. No comment
@@ -132,6 +143,9 @@ type RepositoryPatch struct {
 	Language           *string
 	IgnorePaths        *[]string
 	CustomInstructions **string
+	AutoFix            *bool
+	AutoApprove        *bool
+	AutoMerge          *bool
 }
 
 // GitHubUser is the identity fetched from GET /user at login.
@@ -178,9 +192,10 @@ type Store interface {
 	RecentReviews(ctx context.Context, installationID string, limit int) ([]RecentReview, error)
 	ListRepositories(ctx context.Context, installationID string) ([]Repository, error)
 	// PatchRepository updates settings only when the repository's
-	// installation is in the user's mapping (else ErrNotFound), and
+	// installation is in the user's mapping (else ErrNotFound),
 	// returns ErrActiveRepoLimit when activation would exceed the
-	// free-plan limit.
+	// free-plan limit, and ErrProFeatureRequired when enabling
+	// auto-approve/auto-merge on the free plan.
 	PatchRepository(ctx context.Context, userID, repositoryID string, patch RepositoryPatch) (Repository, error)
 	Subscription(ctx context.Context, installationID string) (*Subscription, error)
 }

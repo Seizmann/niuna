@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { AutonomyToggles } from "@/components/autonomy-toggles";
 import {
   ErrorPanel,
   NoInstallationPanel,
@@ -42,11 +43,15 @@ import {
   type RepositoryFilter,
   type RepositorySort,
 } from "@/lib/repositories";
+import type { AutonomyKey } from "@/lib/autonomy";
 import { GITHUB_APP_URL } from "@/lib/site";
 
 interface Draft {
   active: boolean;
   enabled: boolean;
+  auto_fix: boolean;
+  auto_approve: boolean;
+  auto_merge: boolean;
   language: ReviewLanguage;
   ignorePaths: string;
   customInstructions: string;
@@ -56,6 +61,9 @@ function toDraft(repo: RepositorySettings): Draft {
   return {
     active: repo.active,
     enabled: repo.enabled,
+    auto_fix: repo.auto_fix,
+    auto_approve: repo.auto_approve,
+    auto_merge: repo.auto_merge,
     language: repo.language,
     ignorePaths: repo.ignore_paths.join("\n"),
     customInstructions: repo.custom_instructions ?? "",
@@ -182,6 +190,9 @@ export default function RepositoriesPage() {
           .map((line) => line.trim())
           .filter(Boolean),
         custom_instructions: draft.customInstructions || null,
+        auto_fix: draft.auto_fix,
+        auto_approve: draft.auto_approve,
+        auto_merge: draft.auto_merge,
       });
       setOverrides((prev) => ({ ...prev, [repository.id]: repository }));
       setDraftState({ repoId: repository.id, draft: toDraft(repository) });
@@ -190,9 +201,11 @@ export default function RepositoriesPage() {
       refresh();
     } catch (caught) {
       const message =
-        caught instanceof ApiError
-          ? caught.message
-          : "Saving failed. Please try again.";
+        caught instanceof ApiError && caught.isProFeatureRequired
+          ? "Auto-approve and auto-merge are Pro features. Upgrade to Pro to enable them; auto-fix is available on every plan."
+          : caught instanceof ApiError
+            ? caught.message
+            : "Saving failed. Please try again.";
       setSaveState("error");
       setSaveError(message);
       toast(message, "danger");
@@ -642,6 +655,18 @@ function RepositoryDrawer({
           />
           <p className="char-count">{draft.customInstructions.length} / 2000</p>
         </div>
+
+        <AutonomyToggles
+          plan={plan}
+          settings={{
+            auto_fix: draft.auto_fix,
+            auto_approve: draft.auto_approve,
+            auto_merge: draft.auto_merge,
+          }}
+          onChange={(key: AutonomyKey, value: boolean) =>
+            onUpdate({ [key]: value })
+          }
+        />
 
         <div className="drawer-foot">
           <button

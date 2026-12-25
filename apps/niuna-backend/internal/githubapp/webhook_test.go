@@ -261,7 +261,7 @@ func TestWebhookCommentCommandRouting(t *testing.T) {
 		t.Fatal("comment body must never be stored in job payload")
 	}
 
-	unknown := strings.Replace(body, "@rexio-niuna explain why is this risky?", "@rexio-niuna fix it", 1)
+	unknown := strings.Replace(body, "@rexio-niuna explain why is this risky?", "@rexio-niuna security", 1)
 	_, resp = deliver(t, h, "issue_comment", "d-c-unknown", unknown, true)
 	if resp["status"] != "accepted" ||
 		store.jobRequests[len(store.jobRequests)-1].Payload["command"] != CommandUnknown {
@@ -280,7 +280,7 @@ func TestParseCommand(t *testing.T) {
 		"@rexio-niuna review":             "review",
 		"please @RexiO-Niuna Summary now": "summary",
 		"@rexio-niuna explain this":       "explain",
-		"@rexio-niuna fix it":             CommandUnknown,
+		"@rexio-niuna fix it":             "fix",
 		"@rexio-niuna":                    CommandUnknown,
 		"@rexio-niuna security":           CommandUnknown,
 		"@other-bot review":               "",

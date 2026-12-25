@@ -28,10 +28,16 @@ export default function TermsPage() {
           requests, operated by {OPERATOR} (&ldquo;we&rdquo;).
         </p>
         <p>
-          The service reviews pull requests and posts summary and inline
-          comments, and answers comment commands. Niuna only comments: it never approves pull
-          requests, never requests changes, and never pushes code. It is a second reviewer, not a
-          gatekeeper — review feedback can contain mistakes and merge decisions stay with you.
+          The service reviews pull requests, posts summary and inline comments, and answers
+          comment commands. Niuna only comments by default and never requests changes. Per
+          repository, you may opt in to autonomy toggles (all default off): auto-fix commits
+          fixes directly to a pull request branch, auto-approve approves pull requests whose
+          latest review has no Critical or Warning findings, and auto-merge merges pull requests
+          that also pass all CI checks and are approved. Branch protection is never bypassed.
+          Enabling a toggle is your instruction to Niuna to take that action when its conditions
+          are met; you are responsible for the repositories and conditions you enable it on, and
+          for reviewing bot commits, approvals, and merges like any other change. Review feedback
+          and automated fixes can contain mistakes.
         </p>
       </section>
 

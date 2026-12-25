@@ -179,6 +179,35 @@ begin
     raise exception 'user_recovery_codes.code_hash must be non-null text';
   end if;
 
+  -- Autonomy boundaries (2026-12-25): per-repo toggles default off,
+  -- finding counts and the capped fix-attempt counter on reviews.
+  if exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'repositories'
+      and column_name in ('auto_fix', 'auto_approve', 'auto_merge')
+      and (data_type <> 'boolean' or is_nullable <> 'NO'
+           or column_default is distinct from 'false')
+  ) or (select count(*) from information_schema.columns
+        where table_schema = 'public' and table_name = 'repositories'
+          and column_name in ('auto_fix', 'auto_approve',
+                              'auto_merge')) <> 3 then
+    raise exception 'autonomy toggles must be non-null boolean default false';
+  end if;
+  if (select count(*) from information_schema.columns
+      where table_schema = 'public' and table_name = 'reviews'
+        and column_name in ('critical_count', 'warning_count',
+                            'suggestion_count', 'fix_attempts')
+        and data_type = 'integer' and is_nullable = 'NO'
+        and column_default = '0') <> 4 then
+    raise exception 'review finding counts / fix_attempts must be integer default 0';
+  end if;
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'reviews'
+                   and column_name = 'last_fix_sha'
+                   and data_type = 'text') then
+    raise exception 'reviews.last_fix_sha must be text';
+  end if;
+
   -- Unique GitHub IDs.
   if not exists (select 1 from pg_constraint
                  where conrelid = 'public.users'::regclass
@@ -344,6 +373,45 @@ begin
   exception when unique_violation then
     null; -- expected
   end;
+
+  -- Autonomy defaults: toggles off, counts zero, attempts zero.
+  if exists (select 1 from public.repositories
+             where id = v_repo1
+               and (auto_fix or auto_approve or auto_merge)) then
+    raise exception 'autonomy toggles must default to false';
+  end if;
+  update public.repositories
+  set auto_fix = true, auto_approve = true, auto_merge = true
+  where id = v_repo1;
+  -- Fix attempts are capped at 3 by the schema.
+  update public.reviews set fix_attempts = 3,
+    critical_count = 1, warning_count = 2, suggestion_count = 0,
+    last_fix_sha = '0123456789abcdef0123456789abcdef01234567'
+  where repository_id = v_repo1 and pr_number = 1;
+  begin
+    update public.reviews set fix_attempts = 4
+    where repository_id = v_repo1 and pr_number = 1;
+    raise exception 'fix_attempts cap was not enforced';
+  exception when check_violation then
+    null; -- expected
+  end;
+  -- Fix usage kinds and autonomy job types are accepted.
+  insert into public.usage_events
+    (installation_id, repository_id, kind, pr_number, github_delivery_id)
+  values
+    (v_installation, v_repo1, 'auto_fix', 1, 'delivery-auto-fix'),
+    (v_installation, v_repo1, 'command_fix', 1, 'delivery-command-fix');
+  insert into public.jobs
+    (type, installation_id, repository_id, payload, dedupe_key)
+  values
+    ('autonomy_fix', v_installation, v_repo1,
+     jsonb_build_object('pr_number', 1), 'job-autonomy-fix'),
+    ('autonomy_merge', v_installation, v_repo1,
+     jsonb_build_object('pr_number', 1), 'job-autonomy-merge');
+  -- Keep later cascade counts unaffected by the fix usage rows.
+  delete from public.usage_events
+  where github_delivery_id in ('delivery-auto-fix',
+                               'delivery-command-fix');
 
   -- Subscription + job rows.
   insert into public.subscriptions

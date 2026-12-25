@@ -38,7 +38,7 @@ export const ENTITIES = {
 export const SITE = {
   name: "RexiO Niuna",
   description:
-    "RexiO Niuna is an open-source AI code-review GitHub App by SpritexAI. It posts a summary with inline findings ranked by severity on every pull request, in English or Bangla, and only comments — it never approves, requests changes, or pushes code.",
+    "RexiO Niuna is an open-source AI code-review GitHub App by SpritexAI. It posts a summary with inline findings ranked by severity on every pull request, in English or Bangla. It only comments by default; per-repository opt-in toggles can let it fix, approve, or merge within boundaries you set.",
   status: "in beta",
 } as const;
 
@@ -54,7 +54,7 @@ export const FAQ_ITEMS: ReadonlyArray<{ q: string; a: string }> = [
   },
   {
     q: "Does Niuna approve or block my pull requests?",
-    a: "No. Niuna only posts comments. It never approves, requests changes, or pushes code, so it cannot block or merge anything on its own.",
+    a: "Not by default. Niuna only posts comments unless you opt in per repository: auto-fix commits fixes to the pull request branch (Free and Pro), and on Pro auto-approve and auto-merge act only when a review has no Critical or Warning findings (merge also needs passing CI and an approval). All three toggles default off, Niuna never requests changes, and branch protection is never bypassed.",
   },
   {
     q: "Does Niuna store my source code?",
@@ -66,7 +66,7 @@ export const FAQ_ITEMS: ReadonlyArray<{ q: string; a: string }> = [
   },
   {
     q: "How much does RexiO Niuna cost?",
-    a: "The Free plan is $0 for 2 repositories and 50 reviews per month. Pro is $9 per month per installation for unlimited repositories and 500 reviews per month.",
+    a: "The Free plan is $0 for 2 repositories and 50 reviews per month, including opt-in auto-fix. Pro is $9 per month per installation for unlimited repositories and 500 reviews per month, and adds opt-in auto-approve and auto-merge.",
   },
   {
     q: "What happens when I hit the monthly review limit?",
@@ -74,7 +74,7 @@ export const FAQ_ITEMS: ReadonlyArray<{ q: string; a: string }> = [
   },
   {
     q: "Can I use Niuna on a private repository?",
-    a: "Yes. Niuna works on private and public repositories alike. The GitHub App only requests the permissions it needs to read pull requests and post comments.",
+    a: "Yes. Niuna works on private and public repositories alike. The GitHub App requests the permissions it needs to read pull requests, post comments, and — only where you enable the autonomy toggles — commit fixes, approve, and merge.",
   },
   {
     q: "How do I stop reviews on one repository but keep the installation?",

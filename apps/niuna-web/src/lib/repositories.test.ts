@@ -24,6 +24,9 @@ function repo(
     ignore_paths: [],
     custom_instructions: null,
     installation_id: "inst-1",
+    auto_fix: false,
+    auto_approve: false,
+    auto_merge: false,
   };
 }
 

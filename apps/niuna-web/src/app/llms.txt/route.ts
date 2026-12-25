@@ -27,16 +27,16 @@ RexiO Niuna is a product of SpritexAI (https://github.com/SpritexAI) and part of
 - Reviews every GitHub pull request automatically when it is opened or marked ready for review; draft and bot-authored pull requests are skipped, fork pull requests are reviewed.
 - Posts one summary comment plus up to 10 inline comments ranked by severity (Critical, Warning, Suggestion).
 - Re-reviews incrementally on new commits, commenting only on what changed.
-- Commands in pull request comments: \`@rexio-niuna review\`, \`@rexio-niuna summary\`, \`@rexio-niuna explain <question>\`. Only the pull request author and repository collaborators can run them.
+- Commands in pull request comments: \`@rexio-niuna review\`, \`@rexio-niuna summary\`, \`@rexio-niuna explain <question>\`, \`@rexio-niuna fix\`. Only the pull request author and repository collaborators can run them.
 - Review comments are in English by default, with a Bangla option per repository.
-- Comments only: Niuna never approves, requests changes, pushes commits, or opens pull requests. The merge decision stays with humans.
+- Comment-only by default: all autonomy is per-repository opt-in and defaults off. Auto-fix (Free and Pro) commits fixes directly to the pull request branch after a review or via \`@rexio-niuna fix\`, counts as 1 review, never runs on fork, draft, or bot pull requests, and is capped at 3 attempts per pull request. Auto-approve (Pro only) approves only when the latest review has no Critical or Warning findings. Auto-merge (Pro only) merges only when all CI checks pass, there are no Critical or Warning findings, and the pull request is approved; branch protection is never bypassed. Niuna never requests changes or opens pull requests.
 - Privacy: source code and diffs are never stored. Diffs are processed transiently to generate a review; only metadata (repository, pull request, usage, plan state) is kept.
 
 ## Plans
 
-- Free: $0 — 2 repositories, 50 reviews per month.
-- Pro: $9 per month per installation — unlimited repositories, 500 reviews per month.
-- Every automatic review, re-review, and command counts as 1 review. The monthly cycle runs from the install date (Free) or billing date (Pro).
+- Free: $0 — 2 repositories, 50 reviews per month, opt-in auto-fix.
+- Pro: $9 per month per installation — unlimited repositories, 500 reviews per month, opt-in auto-approve and auto-merge.
+- Every automatic review, re-review, command, and fix counts as 1 review. The monthly cycle runs from the install date (Free) or billing date (Pro).
 
 ## Links
 

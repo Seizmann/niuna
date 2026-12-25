@@ -1,7 +1,9 @@
 # RexiO Niuna — Product Requirements
 
 Status: Draft for Sijan's review, written 2026-12-24 from the
-step-by-step discussion recorded in `DISCUSSION.md` (46 decisions).
+step-by-step discussion recorded in `DISCUSSION.md` (46 decisions),
+updated 2026-12-25 with the autonomy-boundaries decisions below,
+which supersede the original comment-only scope where noted.
 
 Markers used in this document:
 
@@ -19,11 +21,19 @@ Markers used in this document:
 - **DECISION** Anyone can use it. A public website lets people sign in
   and add the bot to their GitHub account or organization.
 - **DECISION** Target audience: global developers directly.
-- **DECISION** Scope is PR review plus comment commands. It is not a
-  full agent: it does not fix issues, push commits, or open PRs on its
-  own.
-- **DECISION** The bot only comments. It never approves a PR and never
-  requests changes; the merge decision stays with humans.
+- **DECISION** (Sijan, 2026-12-25; supersedes the 2026-12-24
+  comment-only scope) Scope is PR review plus comment commands, plus
+  opt-in autonomy within owner-defined boundaries (section 4,
+  "Autonomy boundaries"). It is still not a full agent: it does not
+  fix issues on its own or open PRs.
+- **DECISION** (Sijan, 2026-12-25; supersedes "the bot only
+  comments" from 2026-12-24) The bot only comments **by default**.
+  Per repository, the owner may individually enable three autonomy
+  toggles — auto-fix, auto-approve, auto-merge — all default off.
+  Only with the relevant toggle on may Niuna commit fixes to a PR
+  branch, approve a PR, or merge a PR, and only under the conditions
+  in section 4. It never requests changes, and branch protection is
+  never bypassed.
 - **DECISION** Comment language is English by default, with a Bangla
   option the user can choose.
   - **DEFAULT** Bangla comments use Bangla script and keep technical
@@ -40,8 +50,13 @@ Markers used in this document:
 
 ### Non-goals for v1
 
-- **DECISION** No `fix`, `tests`, or `security` commands in v1.
-- **DECISION** No auto-approve, auto-merge, or commit pushing.
+- **DECISION** No `tests` or `security` commands in v1. (The `fix`
+  command was added 2026-12-25 with auto-fix; see section 4.)
+- **DECISION** (Sijan, 2026-12-25; supersedes "no auto-approve,
+  auto-merge, or commit pushing") Auto-approve, auto-merge, and
+  commit pushing exist only as the per-repository opt-in toggles of
+  section 4, all default off. There is no autonomy without the
+  repository owner enabling it.
 - **DEFAULT** No GitHub Enterprise Server support in v1; github.com
   only.
 - **OPEN** GitHub Marketplace listing and a self-hosting offer are
@@ -52,6 +67,8 @@ Markers used in this document:
 ### Free plan
 
 - **DECISION** 2 repositories, 50 reviews per month.
+- **DECISION** (Sijan, 2026-12-25) Opt-in auto-fix is included on
+  the free plan.
 - **DECISION** The same limit applies to public and private
   repositories.
 - **DECISION** The bot works on at most 2 repositories. On a third
@@ -66,6 +83,10 @@ Markers used in this document:
 
 - **DECISION** $9/month, unlimited repositories, 500 reviews per
   month.
+- **DECISION** (Sijan, 2026-12-25) Opt-in auto-approve and
+  auto-merge are Pro-only features. Enabling either on the free
+  plan is refused (`403 pro_feature_required`); disabling always
+  works, including after a downgrade.
 - **DECISION** Billing is flat per account/installation — not per
   seat and not per repository.
 - **DECISION** The paid plan exists from launch, alongside free.
@@ -113,6 +134,8 @@ Markers used in this document:
 - **DECISION** Every auto review, incremental re-review, and command
   (`review`, `explain`, `summary`) counts as 1 review against the
   monthly limit.
+- **DECISION** (Sijan, 2026-12-25) Every auto-fix — automatic after
+  a review or via the `fix` command — also counts as 1 review.
 - **DECISION** The monthly cycle is counted from the install date
   (free) or billing date (paid), not the calendar month.
 - **DECISION** When the limit is exhausted, the bot posts a comment
@@ -141,8 +164,13 @@ Markers used in this document:
 - **DECISION** Registered under the SpritexAI organization; the code
   repository lives under Seizmann (see section 8).
 - **DECISION** Permissions are minimal plus Checks and Issues
-  (registered and verified live 2026-12-24, App ID 6379903):
-  - Contents: read
+  (registered and verified live 2026-12-24, App ID 6379903), plus
+  the autonomy upgrade Sijan approved 2026-12-25:
+  - Contents: **read and write** — upgraded from read-only by
+    Sijan's decision 2026-12-25, required for auto-fix commits and
+    auto-merge. (Registered as read on 2026-12-24.)
+  - Commit statuses: read — added 2026-12-25 so auto-merge can
+    verify legacy combined commit status alongside check runs.
   - Issues: read and write — required because subscribing to
     `issue_comment` needs at least Issues read, and PR timeline
     (summary) comments need Issues write together with Pull requests
@@ -151,9 +179,20 @@ Markers used in this document:
   - Checks: write
   - Metadata: read
   - Everything else: no access
+- **DECISION** (Sijan, 2026-12-25) Owner setup for autonomy: in the
+  GitHub App settings, upgrade Contents to read and write, add
+  Commit statuses read-only, and subscribe to the `check_suite`,
+  `status`, and `pull_request_review` events. Existing
+  installations must re-approve the new permissions before
+  autonomy can act on them. Until the upgrade and re-approval
+  happen, the system degrades gracefully: reviews and comments keep
+  working, auto-fix posts one explanatory comment about the missing
+  Contents-write permission and stops, and auto-merge fails closed
+  (no merge) when check/status state cannot be read.
 - **DEFAULT** Subscribed webhook events: `pull_request`,
   `issue_comment`, `pull_request_review_comment`, `installation`,
-  `installation_repositories`.
+  `installation_repositories`, and (2026-12-25, for the auto-merge
+  watcher) `check_suite`, `status`, `pull_request_review`.
 - **DEFAULT** The App homepage URL is https://niuna.rexio.pro and the
   webhook URL is https://niuna-api.rexio.pro/webhooks/github.
 - **DEFAULT** Installation flow: the website's install button sends
@@ -217,10 +256,13 @@ Markers used in this document:
 
 ### Commands
 
-- **DECISION** v1 commands: `review`, `explain`, `summary`.
+- **DECISION** v1 commands: `review`, `explain`, `summary`, plus
+  `fix` (added by Sijan 2026-12-25 with auto-fix).
   - **DEFAULT** Syntax is a mention: `@rexio-niuna review`,
-    `@rexio-niuna explain`, `@rexio-niuna summary`. `explain` may
-    carry a free-text question after the command.
+    `@rexio-niuna explain`, `@rexio-niuna summary`,
+    `@rexio-niuna fix`. `explain` may carry a free-text question
+    after the command. `fix` only runs when auto-fix is enabled for
+    the repository, under the same authorization as other commands.
 - **DECISION** Commands can be triggered by the PR author and repo
   collaborators only, not by anyone.
 - **DECISION** Each command counts as 1 review against the limit.
@@ -246,6 +288,33 @@ Markers used in this document:
   model call after completion, or double-post help/status/output
   comments.
 
+### Autonomy boundaries (owner decisions, 2026-12-25)
+
+- **DECISION** Three per-repository toggles in the dashboard —
+  `auto_fix`, `auto_approve`, `auto_merge` — **all default off**
+  and individually enabled by the repository owner. Default
+  behavior remains comment-only. Every action re-checks
+  installation status, repository active/enabled, the toggle, and
+  plan at action time, so disabling a toggle or downgrading stops
+  autonomy immediately. Actions are audited (metadata only);
+  finding counts, never bodies, are stored.
+- **DECISION** Auto-fix (Free and Pro): after a review with
+  Critical/Warning findings, and via `@rexio-niuna fix`, Niuna
+  commits fixes directly to the PR branch as one bot commit. Each
+  fix counts as 1 review. Safety bounds: never on fork, draft, or
+  bot-authored PRs; at most 3 attempts per PR; Niuna's own fix
+  commit re-reviews with auto-fix suppressed, so it cannot loop.
+- **DECISION** Auto-approve (Pro only): Niuna approves only when
+  the latest completed review has no Critical or Warning findings
+  (suggestions do not block).
+- **DECISION** Auto-merge (Pro only): Niuna merges only when all
+  CI checks pass, the latest review has no Critical or Warning
+  findings, and the PR is approved. Branch protection is never
+  bypassed or forced; a GitHub refusal is reported, not retried
+  around.
+- **DECISION** Draft and bot-authored PRs are excluded from all
+  autonomy actions, as they are from automatic review.
+
 ### Failure behavior
 
 - **DEFAULT** If the model provider fails, the job retries with
@@ -264,6 +333,13 @@ Markers used in this document:
   repo config file.
 - **DECISION** Dashboard per-repo settings in v1: bot on/off,
   comment language, ignore paths, and custom instructions.
+- **DECISION** (Sijan, 2026-12-25) Dashboard per-repo settings also
+  carry the three autonomy toggles (section 4), all default off,
+  with clear descriptions. Auto-approve/auto-merge show a Pro badge
+  and a locked state with an upgrade link on the free plan, and
+  enabling either asks for confirmation explaining that Niuna will
+  approve/merge PRs meeting the conditions. A
+  `403 pro_feature_required` response surfaces as an error toast.
   - **DEFAULT** Custom instructions are length-capped and treated as
     lower priority than system and safety instructions.
 - **DEFAULT** Landing page: what the bot does, an example review,
@@ -411,7 +487,17 @@ Markers used in this document:
 
 ## 9. Security and privacy
 
-- **DECISION** Minimal GitHub App permissions plus Checks and Issues (section 3).
+- **DECISION** Minimal GitHub App permissions plus Checks and Issues,
+  and the owner-approved 2026-12-25 autonomy upgrade (Contents
+  write, Commit statuses read; section 3). No further permission
+  is added without owner approval, because installations must
+  re-approve.
+- **DECISION** (Sijan, 2026-12-25) Autonomy safety: auto-fix never
+  runs on fork PRs, is capped at 3 attempts per PR, and cannot
+  retrigger from Niuna's own fix commit (loop prevention);
+  auto-approve/auto-merge require a review with no Critical or
+  Warning findings (merge also requires passing CI and an
+  approval); branch protection is never bypassed.
 - **DEFAULT** Short-lived installation tokens only; no personal
   access tokens anywhere in the system.
 - **DEFAULT** Fork PR code is never executed. The bot reads diffs; it
@@ -428,8 +514,10 @@ Markers used in this document:
 Each step is its own branch and PR under the ruleset in section 8.
 Order is a **DEFAULT** proposal; Sijan approves the final order.
 Status as of 2026-12-25: steps 1–10 are done (step 10, the beta on
-the owner's repositories, is in progress); only step 11, public
-launch, remains.
+the owner's repositories, is in progress); step 10b (autonomy
+boundaries, decided 2026-12-25) is implemented on its branch with
+the owner's GitHub App permission upgrade still to apply; only
+step 11, public launch, remains after that.
 
 1. Repository foundation: pnpm workspace, apps/packages skeleton,
    LICENSE (AGPL-3.0), README, AGENTS.md, CI skeleton, branch
@@ -461,6 +549,12 @@ launch, remains.
    deployment and owner TOTP enrollment pending.)
 10. Beta on Sijan's own repositories; tune review quality and noise.
     (Beta in progress on the owner's repositories.)
+    10b. Autonomy boundaries (owner decisions 2026-12-25):
+    per-repository opt-in auto-fix (Free and Pro), auto-approve and
+    auto-merge (Pro only), all default off; `fix` command; dashboard
+    toggles with Pro gating and confirmation. Owner action pending:
+    GitHub App Contents write + Commit statuses read + merge-watcher
+    events, and installation re-approval (section 3).
 11. Public launch: make the GitHub App public, launch post, docs
     final pass. (Not yet done — the only remaining step.)
 
@@ -497,4 +591,6 @@ launch, remains.
 
 All 46 decisions behind this document are recorded in
 `DISCUSSION.md` in the same folder, in the order Sijan made them on
-2026-12-24.
+2026-12-24. The autonomy-boundaries decisions Sijan made on
+2026-12-25 are recorded there as items 47 onwards and supersede
+the earlier comment-only decisions where this document notes it.

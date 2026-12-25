@@ -152,10 +152,10 @@ func RenderSummary(input SummaryInput) string {
 		sha = sha[:7]
 	}
 	if bn {
-		fmt.Fprintf(&b, "\n---\n<sub>Reviewed commit `%s` · plan: %s · [RexiO Niuna](https://niuna.rexio.pro) দিয়ে review করা হয়েছে — AI code review, শুধু comment করে; কখনো approve বা changes request করে না।</sub>\n",
+		fmt.Fprintf(&b, "\n---\n<sub>Reviewed commit `%s` · plan: %s · [RexiO Niuna](https://niuna.rexio.pro) দিয়ে review করা হয়েছে — AI code review; approve, fix, আর merge শুধু repository-তে enable করা থাকলেই করে।</sub>\n",
 			sha, input.Plan)
 	} else {
-		fmt.Fprintf(&b, "\n---\n<sub>Reviewed commit `%s` · plan: %s · Reviewed by [RexiO Niuna](https://niuna.rexio.pro) — AI code review that only comments; it never approves or requests changes.</sub>\n",
+		fmt.Fprintf(&b, "\n---\n<sub>Reviewed commit `%s` · plan: %s · Reviewed by [RexiO Niuna](https://niuna.rexio.pro) — AI code review; it approves, fixes, or merges only when the repository owner enables it.</sub>\n",
 			sha, input.Plan)
 	}
 	return b.String()

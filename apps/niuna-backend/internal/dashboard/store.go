@@ -242,13 +242,14 @@ func (s *DBStore) RecentReviews(ctx context.Context, installationID string, limi
 const repositoryColumns = `
 	r.id, r.github_repo_id, r.full_name, r.is_private, r.is_active,
 	r.is_enabled, r.language, r.ignore_paths, r.custom_instructions,
-	r.installation_id`
+	r.installation_id, r.auto_fix, r.auto_approve, r.auto_merge`
 
 func scanRepository(row pgx.Row) (Repository, error) {
 	var repo Repository
 	err := row.Scan(&repo.ID, &repo.GitHubRepoID, &repo.FullName,
 		&repo.IsPrivate, &repo.Active, &repo.Enabled, &repo.Language,
-		&repo.IgnorePaths, &repo.CustomInstructions, &repo.InstallationID)
+		&repo.IgnorePaths, &repo.CustomInstructions, &repo.InstallationID,
+		&repo.AutoFix, &repo.AutoApprove, &repo.AutoMerge)
 	return repo, err
 }
 
@@ -328,6 +329,15 @@ func (s *DBStore) PatchRepository(ctx context.Context, userID, repositoryID stri
 		}
 	}
 
+	// Pro gating: enabling auto-approve or auto-merge on the free
+	// plan is rejected; disabling (or re-sending an already-enabled
+	// value after a downgrade) is always allowed.
+	if plan != "paid" &&
+		((patch.AutoApprove != nil && *patch.AutoApprove && !current.AutoApprove) ||
+			(patch.AutoMerge != nil && *patch.AutoMerge && !current.AutoMerge)) {
+		return Repository{}, ErrProFeatureRequired
+	}
+
 	updated := current
 	if patch.Enabled != nil {
 		updated.Enabled = *patch.Enabled
@@ -344,6 +354,15 @@ func (s *DBStore) PatchRepository(ctx context.Context, userID, repositoryID stri
 	if patch.CustomInstructions != nil {
 		updated.CustomInstructions = *patch.CustomInstructions
 	}
+	if patch.AutoFix != nil {
+		updated.AutoFix = *patch.AutoFix
+	}
+	if patch.AutoApprove != nil {
+		updated.AutoApprove = *patch.AutoApprove
+	}
+	if patch.AutoMerge != nil {
+		updated.AutoMerge = *patch.AutoMerge
+	}
 
 	// ignore_paths goes as a text[] literal: under pgx's simple
 	// query protocol (Supabase transaction pooler) a []string
@@ -354,10 +373,14 @@ func (s *DBStore) PatchRepository(ctx context.Context, userID, repositoryID stri
 		  is_active = $3,
 		  language = $4,
 		  ignore_paths = $5::text[],
-		  custom_instructions = $6
+		  custom_instructions = $6,
+		  auto_fix = $7,
+		  auto_approve = $8,
+		  auto_merge = $9
 		where id = $1`,
 		repositoryID, updated.Enabled, updated.Active, updated.Language,
-		textArrayLiteral(updated.IgnorePaths), updated.CustomInstructions); err != nil {
+		textArrayLiteral(updated.IgnorePaths), updated.CustomInstructions,
+		updated.AutoFix, updated.AutoApprove, updated.AutoMerge); err != nil {
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23514" {
 			// The free-plan trigger fired despite the count check
@@ -365,6 +388,24 @@ func (s *DBStore) PatchRepository(ctx context.Context, userID, repositoryID stri
 			return Repository{}, ErrActiveRepoLimit
 		}
 		return Repository{}, fmt.Errorf("update repository settings: %w", err)
+	}
+	if updated.AutoFix != current.AutoFix ||
+		updated.AutoApprove != current.AutoApprove ||
+		updated.AutoMerge != current.AutoMerge {
+		// Audit autonomy boundary changes (metadata only).
+		if _, err := tx.Exec(ctx, `
+			insert into public.audit_log
+			  (actor_user_id, action, target_type, target_id, metadata)
+			values ($1, 'autonomy_settings_changed', 'repository', $2,
+			        jsonb_build_object(
+			          'auto_fix', $3::boolean,
+			          'auto_approve', $4::boolean,
+			          'auto_merge', $5::boolean,
+			          'plan', $6::text))`,
+			userID, repositoryID, updated.AutoFix, updated.AutoApprove,
+			updated.AutoMerge, plan); err != nil {
+			return Repository{}, fmt.Errorf("audit autonomy settings: %w", err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Repository{}, fmt.Errorf("commit patch repository: %w", err)

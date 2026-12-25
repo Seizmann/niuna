@@ -201,9 +201,10 @@ export function homeJsonLd(): JsonLd {
           "Automatic review on every pull request",
           "Summary plus up to 10 inline comments ranked by severity",
           "Smart incremental re-review on new commits",
-          "review, summary, and explain commands",
+          "review, summary, explain, and fix commands",
           "English and Bangla review comments",
-          "Comments only — never approves, requests changes, or pushes code",
+          "Comment-only by default; opt-in auto-fix on every plan, opt-in auto-approve and auto-merge on Pro",
+          "Never requests changes; branch protection is never bypassed",
           "Source code and diffs are never stored",
           "Open source under AGPL-3.0",
         ],
@@ -213,7 +214,8 @@ export function homeJsonLd(): JsonLd {
             name: "Free",
             price: "0",
             priceCurrency: "USD",
-            description: "2 repositories, 50 reviews per month.",
+            description:
+              "2 repositories, 50 reviews per month, opt-in auto-fix.",
             url: GITHUB_APP_URL,
           },
           {
@@ -222,7 +224,7 @@ export function homeJsonLd(): JsonLd {
             price: "9",
             priceCurrency: "USD",
             description:
-              "Unlimited repositories, 500 reviews per month, billed monthly per installation.",
+              "Unlimited repositories, 500 reviews per month, opt-in auto-approve and auto-merge, billed monthly per installation.",
             url: `${SITE_URL}/#pricing`,
             priceSpecification: {
               "@type": "UnitPriceSpecification",

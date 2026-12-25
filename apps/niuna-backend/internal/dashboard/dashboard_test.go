@@ -127,6 +127,26 @@ func (f *fakeStore) PatchRepository(_ context.Context, userID, repositoryID stri
 		if patch.Active != nil && *patch.Active && !repo.Active {
 			return Repository{}, ErrActiveRepoLimit
 		}
+		plan := ""
+		for _, inst := range f.installations {
+			if inst.ID == repo.InstallationID {
+				plan = inst.Plan
+			}
+		}
+		if plan != "paid" &&
+			((patch.AutoApprove != nil && *patch.AutoApprove && !repo.AutoApprove) ||
+				(patch.AutoMerge != nil && *patch.AutoMerge && !repo.AutoMerge)) {
+			return Repository{}, ErrProFeatureRequired
+		}
+		if patch.AutoFix != nil {
+			repo.AutoFix = *patch.AutoFix
+		}
+		if patch.AutoApprove != nil {
+			repo.AutoApprove = *patch.AutoApprove
+		}
+		if patch.AutoMerge != nil {
+			repo.AutoMerge = *patch.AutoMerge
+		}
 		if patch.Enabled != nil {
 			repo.Enabled = *patch.Enabled
 		}
@@ -751,5 +771,63 @@ func TestBillingCheckoutNotConfigured(t *testing.T) {
 	rec := request(t, h, http.MethodPost, "/api/v1/billing/checkout", "", csrfAuthed)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("unconfigured checkout = %d", rec.Code)
+	}
+}
+
+func TestPatchRepositoryAutonomyTogglesAndProGating(t *testing.T) {
+	h, store := defaultHandler()
+	// Defaults: all autonomy toggles off in the repository payload.
+	rec := request(t, h, http.MethodGet,
+		"/api/v1/dashboard/repositories", "", authed)
+	repos := decode(t, rec)["repositories"].([]any)
+	first := repos[0].(map[string]any)
+	if first["auto_fix"] != false || first["auto_approve"] != false ||
+		first["auto_merge"] != false {
+		t.Fatalf("autonomy defaults must be false: %v", first)
+	}
+	// Auto-fix is available on the free plan.
+	rec = patchRequest(h, "repo-1", `{"auto_fix":true}`)
+	if rec.Code != http.StatusOK ||
+		decode(t, rec)["repository"].(map[string]any)["auto_fix"] != true {
+		t.Fatalf("enable auto_fix on free: %d %s", rec.Code, rec.Body)
+	}
+	// Auto-approve and auto-merge are Pro only: clear 403 on free.
+	for _, body := range []string{
+		`{"auto_approve":true}`, `{"auto_merge":true}`,
+		`{"auto_fix":true,"auto_merge":true}`,
+	} {
+		rec = patchRequest(h, "repo-1", body)
+		if rec.Code != http.StatusForbidden ||
+			decode(t, rec)["error"].(map[string]any)["code"] !=
+				"pro_feature_required" {
+			t.Fatalf("body %s: expected 403 pro_feature_required, got %d %s",
+				body, rec.Code, rec.Body)
+		}
+	}
+	// Disabling is always allowed on free, even for Pro toggles that
+	// were enabled before a downgrade.
+	store.repos[0].AutoApprove = true
+	store.repos[0].AutoMerge = true
+	rec = patchRequest(h, "repo-1",
+		`{"auto_approve":false,"auto_merge":false,"auto_fix":false}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable autonomy toggles on free: %d %s", rec.Code, rec.Body)
+	}
+	repo := decode(t, rec)["repository"].(map[string]any)
+	if repo["auto_approve"] != false || repo["auto_merge"] != false ||
+		repo["auto_fix"] != false {
+		t.Fatalf("toggles not disabled: %v", repo)
+	}
+	// Paid plan can enable all three.
+	store.repos[0].InstallationID = "inst-2" // paid installation
+	rec = patchRequest(h, "repo-1",
+		`{"auto_fix":true,"auto_approve":true,"auto_merge":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("enable autonomy toggles on paid: %d %s", rec.Code, rec.Body)
+	}
+	repo = decode(t, rec)["repository"].(map[string]any)
+	if repo["auto_fix"] != true || repo["auto_approve"] != true ||
+		repo["auto_merge"] != true {
+		t.Fatalf("paid toggles not enabled: %v", repo)
 	}
 }
