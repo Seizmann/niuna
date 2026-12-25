@@ -281,7 +281,17 @@ func TestIntegrationDashboardStore(t *testing.T) {
 		t.Fatalf("foreign installations: %+v err=%v", list, err)
 	}
 
-	// Refresh with an empty GitHub list revokes the mapping.
+	// Refresh with an empty GitHub list revokes the mapping. The
+	// installation is marked uninstalled first, as the webhook
+	// does on a real uninstall: a still-active personal
+	// installation re-links on list (install-after-login healing),
+	// an uninstalled one never does.
+	if _, err := pool.Exec(ctx, `
+		update public.installations
+		set status = 'uninstalled', uninstalled_at = now()
+		where id = $1`, installationID); err != nil {
+		t.Fatalf("mark uninstalled: %v", err)
+	}
 	if err := store.RefreshUserInstallations(ctx, user, nil); err != nil {
 		t.Fatalf("clear installations: %v", err)
 	}
