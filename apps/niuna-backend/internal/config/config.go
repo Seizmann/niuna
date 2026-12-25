@@ -70,8 +70,11 @@ type Config struct {
 	WebBaseURL string
 	// ConsoleOrigin is the Niuna Console (admin SPA) origin. The
 	// exact return_to=/console sign-in flow redirects here after
-	// login, and it is a CORS origin. Optional env CONSOLE_ORIGIN;
-	// defaults to the production console origin.
+	// login, and it is a CORS origin. Set via CONSOLE_ORIGIN in the
+	// server environment only: the console origin is deliberately
+	// not published in this public repository, so there is no
+	// committed default. Empty disables console CORS and the
+	// /console sign-in redirect (fail closed).
 	ConsoleOrigin string
 	// APIBaseURL is this backend's public origin; the OAuth
 	// redirect_uri is APIBaseURL + /api/v1/auth/github/callback and
@@ -126,7 +129,6 @@ func loadFrom(getenv func(string) string) (Config, error) {
 		WorkerConcurrency: 2,
 		GitHubAppSlug:     "rexio-niuna",
 		WebBaseURL:        "https://niuna.rexio.pro",
-		ConsoleOrigin:     "https://niuna-admin.rexio.pro",
 		APIBaseURL:        "https://niuna-api.rexio.pro",
 	}
 

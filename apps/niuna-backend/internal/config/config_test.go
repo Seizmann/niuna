@@ -163,7 +163,7 @@ func TestLoadDashboardAuthDefaultsUnconfigured(t *testing.T) {
 	}
 	if cfg.AuthConfigured() || cfg.CookieDomain != "" ||
 		cfg.WebBaseURL != "https://niuna.rexio.pro" ||
-		cfg.ConsoleOrigin != "https://niuna-admin.rexio.pro" ||
+		cfg.ConsoleOrigin != "" ||
 		cfg.APIBaseURL != "https://niuna-api.rexio.pro" {
 		t.Fatalf("unexpected dashboard defaults: %+v", cfg)
 	}
@@ -196,7 +196,7 @@ func TestLoadDashboardAuthRejectsPartialOrInvalid(t *testing.T) {
 		"bad cookie domain":  {"COOKIE_DOMAIN": "https://rexio.pro"},
 		"cookie domain path": {"COOKIE_DOMAIN": ".rexio.pro/path"},
 		"web url with path":  {"WEB_BASE_URL": "https://niuna.rexio.pro/dashboard"},
-		"console with path":  {"CONSOLE_ORIGIN": "https://niuna-admin.rexio.pro/settings"},
+		"console with path":  {"CONSOLE_ORIGIN": "https://console.example.com/settings"},
 		"api url no scheme":  {"API_BASE_URL": "niuna-api.rexio.pro"},
 		"api url with query": {"API_BASE_URL": "https://niuna-api.rexio.pro?x=1"},
 	}

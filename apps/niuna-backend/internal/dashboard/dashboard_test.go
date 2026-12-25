@@ -221,7 +221,7 @@ func testHandler(store Store, github GitHub) http.Handler {
 		AuthConfigured: github != nil,
 		ClientID:       "client-123",
 		WebBaseURL:     "https://niuna.rexio.pro",
-		ConsoleOrigin:  "https://niuna-admin.rexio.pro",
+		ConsoleOrigin:  "https://console.example.com",
 		APIBaseURL:     "https://niuna-api.rexio.pro",
 		CookieDomain:   ".rexio.pro",
 		SecureCookies:  true,
@@ -337,7 +337,7 @@ func TestAuthStartRejectsOpenRedirectReturnTo(t *testing.T) {
 		"https://evil.example/dashboard", "//evil.example",
 		"/dashboard/../admin", "/settings", "dashboard",
 		"/console/", "/console?next=https://evil.example",
-		"/console/../dashboard", "//niuna-admin.rexio.pro",
+		"/console/../dashboard", "//console.example.com",
 	} {
 		rec := request(t, h, http.MethodGet,
 			"/api/v1/auth/github/start?return_to="+url.QueryEscape(returnTo), "", nil)
@@ -359,7 +359,7 @@ func TestValidReturnTo(t *testing.T) {
 	for _, path := range []string{
 		"", "/dashboard/", "/dashboard?x=1", "https://niuna.rexio.pro/dashboard",
 		"/console/", "/console?x=1", "/console/settings",
-		"https://niuna-admin.rexio.pro/", "//niuna-admin.rexio.pro",
+		"https://console.example.com/", "//console.example.com",
 	} {
 		if validReturnTo(path) {
 			t.Fatalf("expected %q invalid", path)
@@ -384,7 +384,7 @@ func TestAuthCallbackConsoleReturnRedirectsToConsoleOrigin(t *testing.T) {
 	h, _ := defaultHandler()
 	rec := callbackRequest(h, "state-1", "state-1", "/console")
 	if rec.Code != http.StatusFound ||
-		rec.Header().Get("Location") != "https://niuna-admin.rexio.pro/" {
+		rec.Header().Get("Location") != "https://console.example.com/" {
 		t.Fatalf("unexpected console callback result: %d %s",
 			rec.Code, rec.Header().Get("Location"))
 	}
@@ -401,8 +401,39 @@ func TestAuthCallbackConsoleReturnRedirectsToConsoleOrigin(t *testing.T) {
 	// screen with the error code, not the website dashboard.
 	rec = callbackRequest(h, "attacker-state", "real-state", "/console")
 	if rec.Header().Get("Location") !=
-		"https://niuna-admin.rexio.pro/?auth_error=invalid_state" {
+		"https://console.example.com/?auth_error=invalid_state" {
 		t.Fatalf("console failure redirect wrong: %s", rec.Header().Get("Location"))
+	}
+}
+
+func TestConsoleSignInFailsClosedWithoutConsoleOrigin(t *testing.T) {
+	store := newFakeStore()
+	github := &fakeGitHub{user: GitHubUser{ID: 1001, Login: "octo"}}
+	h := New(Options{
+		Store:          store,
+		GitHub:         github,
+		AuthConfigured: true,
+		ClientID:       "client-123",
+		WebBaseURL:     "https://niuna.rexio.pro",
+		APIBaseURL:     "https://niuna-api.rexio.pro",
+		AllowedOrigins: []string{"https://niuna.rexio.pro"},
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now: func() time.Time {
+			return time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+		},
+	})
+	// Starting a console sign-in is refused while unconfigured.
+	rec := request(t, h, http.MethodGet,
+		"/api/v1/auth/github/start?return_to=%2Fconsole", "", nil)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 without console origin, got %d", rec.Code)
+	}
+	// A callback carrying /console lands on the website dashboard,
+	// never on an unconfigured or guessed console origin.
+	rec = callbackRequest(h, "state-1", "state-1", "/console")
+	if rec.Header().Get("Location") != "https://niuna.rexio.pro/dashboard" {
+		t.Fatalf("console callback did not fail closed: %s",
+			rec.Header().Get("Location"))
 	}
 }
 
