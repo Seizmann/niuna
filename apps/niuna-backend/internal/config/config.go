@@ -68,6 +68,11 @@ type Config struct {
 	// WebBaseURL is the public website origin; post-login redirects go
 	// here (plus an allowlisted path) and it is a CORS origin.
 	WebBaseURL string
+	// ConsoleOrigin is the Niuna Console (admin SPA) origin. The
+	// exact return_to=/console sign-in flow redirects here after
+	// login, and it is a CORS origin. Optional env CONSOLE_ORIGIN;
+	// defaults to the production console origin.
+	ConsoleOrigin string
 	// APIBaseURL is this backend's public origin; the OAuth
 	// redirect_uri is APIBaseURL + /api/v1/auth/github/callback and
 	// must match the callback URL registered on the GitHub App.
@@ -121,6 +126,7 @@ func loadFrom(getenv func(string) string) (Config, error) {
 		WorkerConcurrency: 2,
 		GitHubAppSlug:     "rexio-niuna",
 		WebBaseURL:        "https://niuna.rexio.pro",
+		ConsoleOrigin:     "https://niuna-admin.rexio.pro",
 		APIBaseURL:        "https://niuna-api.rexio.pro",
 	}
 
@@ -268,6 +274,7 @@ func loadFrom(getenv func(string) string) (Config, error) {
 		dst  *string
 	}{
 		{"WEB_BASE_URL", &cfg.WebBaseURL},
+		{"CONSOLE_ORIGIN", &cfg.ConsoleOrigin},
 		{"API_BASE_URL", &cfg.APIBaseURL},
 	} {
 		if v := strings.TrimSpace(getenv(base.name)); v != "" {

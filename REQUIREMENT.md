@@ -302,6 +302,21 @@ Markers used in this document:
   abusive installation, model configuration view.
 - **DEFAULT** Admin access is restricted to Sijan, with TOTP
   two-factor authentication like VaboBD's admin.
+  - **DEFAULT (implemented step 9)** `/api/v1/admin/*` plus the
+    niuna-admin SPA consuming it: session + `users.is_admin`, TOTP
+    enrollment/verification (RFC 6238, recovery codes shown once,
+    12-hour session elevation, lockout after 5 failures; before
+    first enrollment the admin API works without elevation so
+    enrollment can bootstrap, and the console prompts to enroll),
+    overview, installation/user lists with block/unblock, billing
+    summary, LLM model CRUD/reorder with write-only API keys, and
+    an audit log written in the same transaction as each mutation.
+    Console sign-in returns via the exact allowlisted
+    `return_to=/console` to the console origin (`CONSOLE_ORIGIN`,
+    default `https://niuna-admin.rexio.pro`). Granting `is_admin`
+    is a manual database action; there is no API for it. The API
+    reports no LLM-cost figures, so the console shows revenue,
+    Polar fee and payout estimates only — no fabricated cost data.
 
 ## 7. Backend — niuna-backend
 
@@ -425,8 +440,10 @@ Order is a **DEFAULT** proposal; Sijan approves the final order.
    GitHub sign-in and live dashboard data and removes the mock
    layer. 8c, 2026-12-25: /docs, /privacy, /terms, /refund pages
    implemented with real footer/nav links.)
-9. Admin app: installations, usage, revenue/cost overview, blocking,
-   TOTP login.
+9. Admin app: installations, usage, revenue overview, blocking,
+   TOTP login. (Implemented step 9: backend admin API + Niuna
+   Console SPA aligned to it, console sign-in return flow;
+   deployment and owner TOTP enrollment pending.)
 10. Beta on Sijan's own repositories; tune review quality and noise.
 11. Public launch: make the GitHub App public, launch post, docs
     final pass.

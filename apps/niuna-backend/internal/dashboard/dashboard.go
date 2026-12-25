@@ -32,6 +32,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/secretbox"
 )
 
 // ErrNotFound is returned by the store when a row does not exist or
@@ -67,6 +69,7 @@ type User struct {
 	DisplayName  *string `json:"display_name"`
 	AvatarURL    *string `json:"avatar_url"`
 	Email        *string `json:"email"`
+	IsAdmin      bool    `json:"is_admin"`
 	// Status is active, blocked, or deleted; never sent to clients.
 	Status string `json:"-"`
 }
@@ -206,6 +209,10 @@ type Options struct {
 	// WebBaseURL / APIBaseURL are origins without trailing slash.
 	WebBaseURL string
 	APIBaseURL string
+	// ConsoleOrigin is the admin SPA origin; the exact
+	// return_to=/console sign-in flow redirects here. Empty means
+	// the production console origin.
+	ConsoleOrigin string
 	// CookieDomain scopes auth cookies when set (e.g. ".rexio.pro").
 	CookieDomain string
 	// SecureCookies sets the Secure attribute. True in production
@@ -216,7 +223,13 @@ type Options struct {
 	AllowedOrigins []string
 	// Billing may be nil/unconfigured; checkout then answers 503.
 	Billing Billing
-	Logger  *slog.Logger
+	// AdminStore backs /api/v1/admin/* (step 9); nil answers 503.
+	AdminStore AdminStore
+	// SecretBox encrypts LLM API keys and TOTP secrets at rest
+	// (AUTH_ENCRYPTION_KEY). Nil: model key writes and TOTP
+	// enrollment/verification answer 503 not_configured.
+	SecretBox *secretbox.Box
+	Logger    *slog.Logger
 	// Now is injectable for tests; nil means time.Now.
 	Now func() time.Time
 }
@@ -228,10 +241,13 @@ type handler struct {
 	clientID       string
 	webBaseURL     string
 	apiBaseURL     string
+	consoleOrigin  string
 	cookieDomain   string
 	secureCookies  bool
 	allowedOrigins map[string]bool
 	billingClient  Billing
+	adminStore     AdminStore
+	secretBox      *secretbox.Box
 	logger         *slog.Logger
 	now            func() time.Time
 }
@@ -248,6 +264,10 @@ func New(opts Options) http.Handler {
 	if now == nil {
 		now = time.Now
 	}
+	consoleOrigin := strings.TrimSuffix(opts.ConsoleOrigin, "/")
+	if consoleOrigin == "" {
+		consoleOrigin = "https://niuna-admin.rexio.pro"
+	}
 	h := &handler{
 		store:          opts.Store,
 		github:         opts.GitHub,
@@ -255,10 +275,13 @@ func New(opts Options) http.Handler {
 		clientID:       opts.ClientID,
 		webBaseURL:     strings.TrimSuffix(opts.WebBaseURL, "/"),
 		apiBaseURL:     strings.TrimSuffix(opts.APIBaseURL, "/"),
+		consoleOrigin:  consoleOrigin,
 		cookieDomain:   opts.CookieDomain,
 		secureCookies:  opts.SecureCookies,
 		allowedOrigins: make(map[string]bool, len(opts.AllowedOrigins)),
 		billingClient:  opts.Billing,
+		adminStore:     opts.AdminStore,
+		secretBox:      opts.SecretBox,
 		logger:         logger,
 		now:            now,
 	}
@@ -278,6 +301,7 @@ func New(opts Options) http.Handler {
 	mux.Handle("POST /api/v1/billing/checkout", h.csrf(h.session(http.HandlerFunc(h.billingCheckout))))
 	mux.Handle("POST /api/v1/billing/portal", h.csrf(h.session(http.HandlerFunc(h.billingPortal))))
 	mux.Handle("GET /api/v1/dashboard/settings", h.session(http.HandlerFunc(h.settings)))
+	h.registerAdminRoutes(mux)
 	mux.HandleFunc("/api/v1/", h.fallback)
 
 	return h.cors(mux)
@@ -291,11 +315,17 @@ func (h *handler) fallback(w http.ResponseWriter, r *http.Request) {
 		"/api/v1/auth/logout", "/api/v1/me",
 		"/api/v1/dashboard/overview", "/api/v1/dashboard/repositories",
 		"/api/v1/dashboard/billing", "/api/v1/dashboard/settings",
-		"/api/v1/billing/checkout", "/api/v1/billing/portal":
+		"/api/v1/billing/checkout", "/api/v1/billing/portal",
+		"/api/v1/admin/me", "/api/v1/admin/totp/status",
+		"/api/v1/admin/totp/enroll", "/api/v1/admin/totp/verify",
+		"/api/v1/admin/overview", "/api/v1/admin/installations",
+		"/api/v1/admin/users", "/api/v1/admin/billing",
+		"/api/v1/admin/models", "/api/v1/admin/models/reorder":
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed",
 			"method not allowed for this route")
 	default:
-		if repositoryPathPattern.MatchString(r.URL.Path) {
+		if repositoryPathPattern.MatchString(r.URL.Path) ||
+			adminPathPattern.MatchString(r.URL.Path) {
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed",
 				"method not allowed for this route")
 			return
@@ -326,7 +356,7 @@ func (h *handler) cors(next http.Handler) http.Handler {
 			if allowed {
 				w.Header().Add("Vary", "Access-Control-Request-Headers")
 				w.Header().Set("Access-Control-Allow-Methods",
-					"GET, PATCH, POST, OPTIONS")
+					"GET, PATCH, POST, DELETE, OPTIONS")
 				w.Header().Set("Access-Control-Allow-Headers",
 					"Content-Type, "+csrfHeader)
 				w.Header().Set("Access-Control-Max-Age", "600")

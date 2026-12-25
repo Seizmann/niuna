@@ -16,7 +16,8 @@ declare
   expected_tables text[] := array[
     'users', 'installations', 'repositories', 'usage_events',
     'reviews', 'subscriptions', 'jobs', 'llm_models',
-    'sessions', 'user_installations', 'billing_events'
+    'sessions', 'user_installations', 'billing_events',
+    'audit_log', 'user_recovery_codes'
   ];
   expected_indexes text[] := array[
     'installations_account_idx', 'repositories_active_idx',
@@ -26,7 +27,8 @@ declare
     'subscriptions_provider_subscription_key', 'jobs_claim_idx',
     'llm_models_tier_priority_idx', 'sessions_user_idx',
     'user_installations_installation_idx',
-    'billing_events_installation_idx'
+    'billing_events_installation_idx', 'audit_log_created_idx',
+    'user_recovery_codes_user_idx'
   ];
   idx text;
 begin
@@ -148,6 +150,33 @@ begin
                  where conrelid = 'public.user_installations'::regclass
                    and contype = 'p') then
     raise exception 'user_installations has no primary key';
+  end if;
+
+  -- Admin console (step 9): TOTP secret is bytea ciphertext only,
+  -- recovery codes are hashes, sessions carry elevation expiry.
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'users'
+                   and column_name = 'totp_secret_encrypted'
+                   and data_type = 'bytea') then
+    raise exception 'users.totp_secret_encrypted must be bytea ciphertext';
+  end if;
+  if exists (select 1 from information_schema.columns
+             where table_schema = 'public' and table_name = 'users'
+               and column_name in ('totp_secret', 'totp_plaintext')) then
+    raise exception 'users must not have a plaintext TOTP secret column';
+  end if;
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public' and table_name = 'sessions'
+                   and column_name = 'admin_elevated_until'
+                   and data_type = 'timestamp with time zone') then
+    raise exception 'sessions.admin_elevated_until must be timestamptz';
+  end if;
+  if not exists (select 1 from information_schema.columns
+                 where table_schema = 'public'
+                   and table_name = 'user_recovery_codes'
+                   and column_name = 'code_hash' and data_type = 'text'
+                   and is_nullable = 'NO') then
+    raise exception 'user_recovery_codes.code_hash must be non-null text';
   end if;
 
   -- Unique GitHub IDs.
@@ -383,6 +412,25 @@ begin
     null; -- expected
   end;
 
+  -- Admin console smoke: audit row, recovery code hash shape,
+  -- session elevation column.
+  insert into public.audit_log
+    (actor_user_id, action, target_type, target_id, metadata)
+  values (v_user, 'installation_blocked', 'installation',
+          v_installation::text, '{"previous_status":"active"}'::jsonb);
+  insert into public.user_recovery_codes (user_id, code_hash)
+  values (v_user, repeat('b', 64));
+  begin
+    insert into public.user_recovery_codes (user_id, code_hash)
+    values (v_user, 'not-a-sha256-hash');
+    raise exception 'non-hash recovery code was not rejected';
+  exception when check_violation then
+    null; -- expected
+  end;
+  update public.sessions
+  set admin_elevated_until = now() + interval '12 hours'
+  where user_id = v_user;
+
   -- Cascade: deleting the installation removes its metadata.
   delete from public.installations where id = v_installation;
   select count(*) into v_count from public.repositories
@@ -400,6 +448,11 @@ begin
   where user_id = v_user;
   if v_count <> 0 then
     raise exception 'sessions did not cascade on user delete';
+  end if;
+  select count(*) into v_count from public.user_recovery_codes
+  where user_id = v_user;
+  if v_count <> 0 then
+    raise exception 'recovery codes did not cascade on user delete';
   end if;
 end;
 $$;

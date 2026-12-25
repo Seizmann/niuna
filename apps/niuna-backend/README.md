@@ -5,11 +5,12 @@ engine, and the Postgres-backed job worker. It is the only component
 that talks to the database (Supabase Postgres) and the only holder of
 backend secrets.
 
-Roadmap steps 3-8b provide: config, structured logging, HTTP server
+Roadmap steps 3-9 provide: config, structured logging, HTTP server
 with health/readiness endpoints, Postgres pool, job queue, Docker
 image, GHCR deployment pipeline, the GitHub App webhook receiver with
 installation tracking, the review engine, comment commands, plan
-limit enforcement, and GitHub sign-in with the dashboard API. The
+limit enforcement, GitHub sign-in with the dashboard API, and
+the admin console API with TOTP (step 9). The
 worker consumes `auto_review` / `incremental_review` / `command` /
 `limit_comment` jobs when `WORKER_ENABLED=true`; unhandled types are
 never claimed.
@@ -23,7 +24,7 @@ internal/server/   HTTP routing, middleware, foundation endpoints
 internal/db/       pgx connection pool
 internal/jobs/     Postgres job queue and worker
 internal/githubapp/ GitHub App auth + API client, webhook receiver, tracking
-internal/dashboard/ GitHub sign-in, sessions, dashboard API (step 8b)
+internal/dashboard/ GitHub sign-in, sessions, dashboard + admin API (steps 8b, 9)
 internal/review/    review engine (diff, prompt, summary, job handler)
 internal/llm/       OpenAI-compatible chat-completions client
 internal/secretbox/ AES-256-GCM encryption for stored LLM API keys
@@ -50,6 +51,20 @@ internal/buildinfo/ version/commit injected at build time
 | `POST /api/v1/billing/portal` | Open the Polar customer portal for the installation; returns `portal_url`. Session + CSRF. |
 | `POST /webhooks/polar` | Polar billing webhook. Standard Webhooks signature-verified; idempotent on `webhook-id`. |
 | `GET /api/v1/dashboard/settings` | Signed-in user and installations with active-repository counts. |
+| `GET /api/v1/admin/me` | Admin identity, `totp_enabled`, session elevation. Admin only; no elevation needed. |
+| `GET /api/v1/admin/totp/status` | TOTP enabled/elevated state and remaining recovery codes. |
+| `POST /api/v1/admin/totp/enroll` | Start TOTP enrollment; returns `secret` + `otpauth_uri` once. Session + CSRF. |
+| `POST /api/v1/admin/totp/verify` | Confirm enrollment or elevate the session with `{code}` (TOTP or recovery code). |
+| `GET /api/v1/admin/overview` | Installation/user/review/plan counts, 14-day series, recent activity, job health. |
+| `GET /api/v1/admin/installations` | Searchable/filterable/paginated installation list (`q`, `plan`, `status`, `page`, `page_size`). |
+| `GET /api/v1/admin/installations/{id}` | Installation detail: repositories, cycle usage, subscription. |
+| `POST /api/v1/admin/installations/{id}/block` / `unblock` | Block (stops reviews, cancels queued jobs) or unblock an installation. |
+| `GET /api/v1/admin/users` | Searchable/filterable/paginated user list (`q`, `status`, `page`, `page_size`). |
+| `POST /api/v1/admin/users/{id}/block` / `unblock` | Block (deletes sessions; sign-in rejected) or unblock a user. |
+| `GET /api/v1/admin/billing` | Subscription counts, MRR, recent orders, Polar fee/payout estimates (USD cents). |
+| `GET/POST /api/v1/admin/models` | List / create LLM models (also under `/api/v1/admin/llm-models`). Keys are write-only (`key_set` in responses). |
+| `PATCH/DELETE /api/v1/admin/models/{id}` | Update (optional `api_key` replace) / delete an LLM model. |
+| `POST /api/v1/admin/models/reorder` | Set tier priority by position: `{tier, ids}` with exactly the tier's model IDs. |
 
 Unknown routes return a JSON `404`; wrong methods a JSON `405`. Every
 response carries an `X-Request-ID` header, echoed in error bodies and
@@ -510,3 +525,67 @@ only applies when our own subscription row exists, so a manually
 granted paid plan is never downgraded by a foreign event. Until
 the env values are set, billing endpoints answer
 `503 not_configured` and the rest of the backend runs normally.
+
+## Admin console API (step 9)
+
+`/api/v1/admin/*` serves the niuna-admin SPA
+(`https://niuna-admin.rexio.pro`, allowlisted for CORS/CSRF like the
+website origin, plus `http://localhost:5173` outside production).
+Authorization layers on the dashboard session: no session → `401`,
+signed in but `users.is_admin` is false → `403 forbidden`, and once
+the admin has TOTP enabled, a session without a live elevation →
+`403` with error code `totp_required` so the SPA can prompt for a
+code. Mutations keep the `X-Niuna-Request: 1` CSRF rule. The only
+console-related setting is the optional `CONSOLE_ORIGIN` (default
+`https://niuna-admin.rexio.pro`): console sign-in passes the exact
+allowlisted `return_to=/console` to
+`GET /api/v1/auth/github/start`, and the callback redirects to the
+console origin (failures return there with `?auth_error=…`); every
+other `return_to` value keeps the dashboard allowlist, so there is
+no open redirect. TOTP secrets and LLM API keys are encrypted with
+the existing `AUTH_ENCRYPTION_KEY`; without it,
+enrollment/verification and model key writes answer
+`503 not_configured`. Migration
+`20261225000009_admin_console.sql` adds `audit_log`,
+`user_recovery_codes`, TOTP columns on `users`, and
+`sessions.admin_elevated_until`. Granting admin is a database
+action by the owner (`update public.users set is_admin = true
+where github_login = '…'`); there is deliberately no API for it.
+
+TOTP flow (RFC 6238, SHA-1, 6 digits, 30-second step, ±1 window,
+replay protection via the last accepted step, lockout for 15
+minutes after 5 consecutive failures → `429 totp_locked`):
+
+1. `POST /api/v1/admin/totp/enroll` generates a secret, stores it
+   encrypted as *pending*, and returns `{secret, otpauth_uri, …}`
+   once, to the authenticated admin only. If TOTP is already
+   enabled, re-enrollment requires an elevated session.
+2. `POST /api/v1/admin/totp/verify` with `{code}` from the pending
+   secret confirms enrollment: the secret becomes active, 8
+   one-time recovery codes are returned once (only SHA-256 hashes
+   are stored), and the session is elevated for 12 hours.
+3. Later, the same verify endpoint with a code from the active
+   secret — or an unused recovery code — re-elevates the session.
+   Recovery codes elevate only; they never confirm enrollment.
+   Until TOTP is first enabled, the admin API works without
+   elevation so enrollment can bootstrap.
+
+Every admin mutation (installation/user block and unblock, model
+create/update/delete/reorder, TOTP enrollment start and
+confirmation) writes an `audit_log` row in the same transaction;
+metadata holds statuses and labels only, never PII or secrets.
+Blocking an installation sets `status='blocked'` (the webhook
+enqueue path and review engine already ignore non-active
+installations, and the installation upsert preserves `blocked`
+across GitHub events) and cancels its queued jobs. Blocking a user
+sets `status='blocked'` and deletes their sessions; sign-in and
+the session middleware already reject non-active users. Model API
+keys are write-only: accepted on create/update, stored
+AES-256-GCM-encrypted, and responses carry `key_set` only — the
+key itself is never returned, logged, or audited. Overview review
+counts are completed usage events; "today" and the 14-day series
+use UTC calendar days, and plan mix excludes uninstalled
+installations. Billing amounts are USD cents at the flat $9 Pro
+price (`billing_events` stores no amount): MRR is paid+active
+installations × $9, and the Polar fee estimate is 5% + 50¢ per
+paid order over the last 30 days, with payout = gross − fees.

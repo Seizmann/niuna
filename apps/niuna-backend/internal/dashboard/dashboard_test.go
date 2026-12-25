@@ -180,6 +180,7 @@ func testHandler(store Store, github GitHub) http.Handler {
 		AuthConfigured: github != nil,
 		ClientID:       "client-123",
 		WebBaseURL:     "https://niuna.rexio.pro",
+		ConsoleOrigin:  "https://niuna-admin.rexio.pro",
 		APIBaseURL:     "https://niuna-api.rexio.pro",
 		CookieDomain:   ".rexio.pro",
 		SecureCookies:  true,
@@ -294,6 +295,8 @@ func TestAuthStartRejectsOpenRedirectReturnTo(t *testing.T) {
 	for _, returnTo := range []string{
 		"https://evil.example/dashboard", "//evil.example",
 		"/dashboard/../admin", "/settings", "dashboard",
+		"/console/", "/console?next=https://evil.example",
+		"/console/../dashboard", "//niuna-admin.rexio.pro",
 	} {
 		rec := request(t, h, http.MethodGet,
 			"/api/v1/auth/github/start?return_to="+url.QueryEscape(returnTo), "", nil)
@@ -306,7 +309,7 @@ func TestAuthStartRejectsOpenRedirectReturnTo(t *testing.T) {
 func TestValidReturnTo(t *testing.T) {
 	for _, path := range []string{
 		"/", "/dashboard", "/dashboard/repositories",
-		"/dashboard/billing", "/dashboard/settings",
+		"/dashboard/billing", "/dashboard/settings", "/console",
 	} {
 		if !validReturnTo(path) {
 			t.Fatalf("expected %q valid", path)
@@ -314,10 +317,51 @@ func TestValidReturnTo(t *testing.T) {
 	}
 	for _, path := range []string{
 		"", "/dashboard/", "/dashboard?x=1", "https://niuna.rexio.pro/dashboard",
+		"/console/", "/console?x=1", "/console/settings",
+		"https://niuna-admin.rexio.pro/", "//niuna-admin.rexio.pro",
 	} {
 		if validReturnTo(path) {
 			t.Fatalf("expected %q invalid", path)
 		}
+	}
+}
+
+func TestAuthStartAcceptsConsoleReturnTo(t *testing.T) {
+	h, _ := defaultHandler()
+	rec := request(t, h, http.MethodGet,
+		"/api/v1/auth/github/start?return_to=%2Fconsole", "", nil)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("expected 302 to GitHub, got %d", rec.Code)
+	}
+	if got := findCookie(rec, returnCookieName); got == nil ||
+		got.Value != "/console" {
+		t.Fatalf("return_to cookie wrong: %+v", got)
+	}
+}
+
+func TestAuthCallbackConsoleReturnRedirectsToConsoleOrigin(t *testing.T) {
+	h, _ := defaultHandler()
+	rec := callbackRequest(h, "state-1", "state-1", "/console")
+	if rec.Code != http.StatusFound ||
+		rec.Header().Get("Location") != "https://niuna-admin.rexio.pro/" {
+		t.Fatalf("unexpected console callback result: %d %s",
+			rec.Code, rec.Header().Get("Location"))
+	}
+	if findCookie(rec, SessionCookieName) == nil {
+		t.Fatal("session cookie missing on console sign-in")
+	}
+	// A tampered return cookie that merely resembles /console must
+	// fall back to the dashboard, never leave the website origin.
+	rec = callbackRequest(h, "state-1", "state-1", "/console/../admin")
+	if rec.Header().Get("Location") != "https://niuna.rexio.pro/dashboard" {
+		t.Fatalf("tampered return cookie escaped: %s", rec.Header().Get("Location"))
+	}
+	// Failures during a console sign-in return to the console login
+	// screen with the error code, not the website dashboard.
+	rec = callbackRequest(h, "attacker-state", "real-state", "/console")
+	if rec.Header().Get("Location") !=
+		"https://niuna-admin.rexio.pro/?auth_error=invalid_state" {
+		t.Fatalf("console failure redirect wrong: %s", rec.Header().Get("Location"))
 	}
 }
 
