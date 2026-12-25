@@ -215,7 +215,7 @@ func TestEvaluateMergeMatrix(t *testing.T) {
 			gh.combinedStatus = githubapp.CombinedStatus{State: "success", Total: 1}
 			gh.checkRuns = []githubapp.CheckRunStatus{
 				{Name: "CI", Status: "completed", Conclusion: "success"},
-				{Name: "RexiO Niuna", Status: "completed", Conclusion: "neutral"},
+				{Name: "RexiO Niuna", Status: "completed", Conclusion: "neutral", AppSlug: "rexio-niuna"},
 			}
 		}, 1},
 		{"no checks at all merges", func(_ *Context, gh *fakeGitHub, _ *githubapp.PullRequest) {
@@ -247,6 +247,19 @@ func TestEvaluateMergeMatrix(t *testing.T) {
 			gh.reviews = approved
 			gh.checkRuns = []githubapp.CheckRunStatus{
 				{Name: "CI", Status: "in_progress"},
+			}
+		}, 0},
+		{"legacy success does not mask failing check run", func(_ *Context, gh *fakeGitHub, _ *githubapp.PullRequest) {
+			gh.reviews = approved
+			gh.combinedStatus = githubapp.CombinedStatus{State: "success", Total: 1}
+			gh.checkRuns = []githubapp.CheckRunStatus{
+				{Name: "CI", Status: "completed", Conclusion: "failure"},
+			}
+		}, 0},
+		{"impostor niuna-named check still counts", func(_ *Context, gh *fakeGitHub, _ *githubapp.PullRequest) {
+			gh.reviews = approved
+			gh.checkRuns = []githubapp.CheckRunStatus{
+				{Name: "RexiO Niuna", Status: "completed", Conclusion: "failure", AppSlug: "some-other-app"},
 			}
 		}, 0},
 		{"failing legacy status waits", func(_ *Context, gh *fakeGitHub, _ *githubapp.PullRequest) {

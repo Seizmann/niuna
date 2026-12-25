@@ -212,7 +212,10 @@ func evaluateChecks(status githubapp.CombinedStatus, statusErr error, runs []git
 	}
 	pending := false
 	for _, run := range runs {
-		if run.Name == "RexiO Niuna" {
+		// Exclude only Niuna's own check run, identified by the
+		// GitHub App slug — never by name, which another app or
+		// workflow could reuse to mask a failing CI check.
+		if run.AppSlug == "rexio-niuna" {
 			continue
 		}
 		if run.Status != "completed" {
