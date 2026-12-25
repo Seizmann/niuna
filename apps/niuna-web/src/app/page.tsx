@@ -61,6 +61,53 @@ export default function HomePage() {
         <Hero />
       </header>
 
+      <section className="section demo-video-section" id="demo">
+        <div className="wrap">
+          <Reveal>
+            <p className="eyebrow">See it in action</p>
+            <h2>Watch Niuna work a pull request</h2>
+            <p className="sub">
+              Fifty-eight seconds: review, findings, fix, and merge — only within
+              boundaries you define.
+            </p>
+          </Reveal>
+          <Reveal>
+            <figure className="demo-video-frame">
+              <video
+                className="demo-video"
+                controls
+                preload="metadata"
+                poster="/niuna-demo-en-poster.jpg"
+                width={1920}
+                height={1080}
+                aria-label="Niuna product demo: an autonomous GitHub agent reviews, fixes, approves and merges a pull request within owner-defined boundaries"
+              >
+                <source src="/niuna-demo-en.mp4" type="video/mp4" />
+                Your browser does not support embedded video.{" "}
+                <a href="/niuna-demo-en.mp4">Download the Niuna demo video</a>.
+              </video>
+              <figcaption>
+                Captions are burned in.{" "}
+                <details className="demo-transcript">
+                  <summary>Read the transcript</summary>
+                  <p>
+                    Most code review bots stop at comments. Niuna goes further. The
+                    moment a pull request opens, Niuna reviews it — summary,
+                    severity-ranked inline comments, and a live status comment so you
+                    always know what it is doing. Found a bug? Niuna can fix it,
+                    commit to your branch, and re-review its own work. Approve and
+                    merge? Only when you allow it. Every autonomy toggle defaults off,
+                    and branch protection is never bypassed. Your code is never
+                    stored. Star the repo and get seven days of Pro free. Niuna. It
+                    reviews. It fixes. It approves. It merges.
+                  </p>
+                </details>
+              </figcaption>
+            </figure>
+          </Reveal>
+        </div>
+      </section>
+
       <section className="section" id="product">
         <div className="wrap">
           <Reveal>

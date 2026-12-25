@@ -31,6 +31,12 @@
   Follow the launch page and support us with an upvote on launch day.
 </p>
 
+<p align="center">
+  <a href="https://niuna.rexio.pro">
+    <img src="assets/niuna-loop.gif" alt="Niuna in action: a pull request is opened, reviewed with severity-ranked findings, fixed by the bot, approved, and merged — within boundaries the owner defines" width="100%">
+  </a>
+</p>
+
 > [!NOTE]
 > **Status: launched.** RexiO Niuna is live and publicly installable:
 > website and dashboard at [niuna.rexio.pro](https://niuna.rexio.pro),
