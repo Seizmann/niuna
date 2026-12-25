@@ -610,7 +610,7 @@ func (e *Engine) fixOutcome(ctx context.Context, rctx Context, pr githubapp.Pull
 	b.WriteString("\n")
 	writeCommandFooter(&b, pr.HeadSHA, rctx.Plan, bn)
 	repo := rctx.RepoFullName
-	_, err := e.upsertStatusComment(ctx, rctx, rctx.GitHubInstallationID,
+	_, err = e.upsertStatusComment(ctx, rctx, rctx.GitHubInstallationID,
 		repo, pr.Number, pr.HeadSHA, state, b.String(), true)
 	if err != nil && (githubapp.IsNotFound(err) || githubapp.IsForbidden(err)) {
 		e.logger().Warn("fix outcome status not postable",
