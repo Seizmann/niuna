@@ -58,8 +58,9 @@ describe("sitemap, robots, manifest", () => {
     const result = robots();
     expect(result.sitemap).toBe("https://niuna.rexio.pro/sitemap.xml");
     const rules = Array.isArray(result.rules) ? result.rules[0] : result.rules;
-    expect(rules.disallow).toContain("/dashboard");
     expect(rules.disallow).toContain("/api/");
+    // Dashboard stays crawlable so its noindex directive is readable.
+    expect(rules.disallow).not.toContain("/dashboard");
   });
 
   it("describes the app with the real logo", () => {

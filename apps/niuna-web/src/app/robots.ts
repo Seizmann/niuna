@@ -7,8 +7,11 @@ export default function robots(): MetadataRoute.Robots {
     rules: {
       userAgent: "*",
       allow: "/",
-      // Private surfaces: the signed-in dashboard and any API routes.
-      disallow: ["/dashboard", "/dashboard/", "/api/"],
+      // API routes only. The dashboard is deliberately crawlable so
+      // crawlers can read its noindex metadata; disallowing it here
+      // would hide that directive and could leave bare dashboard URLs
+      // in search results.
+      disallow: ["/api/"],
     },
     sitemap: `${SITE_URL}/sitemap.xml`,
     host: SITE_URL,

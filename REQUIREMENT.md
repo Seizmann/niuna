@@ -294,8 +294,8 @@ Markers used in this document:
 - **DEFAULT (implemented 2026-12-25)** SEO/AEO for niuna.rexio.pro:
   per-page canonical/OpenGraph/Twitter metadata with a generated
   1200×630 social card, `sitemap.xml` (public routes only),
-  `robots.txt` disallowing `/dashboard` and `/api/`, dashboard
-  `noindex`, a web app manifest, `/llms.txt`, and a Schema.org
+  `robots.txt` disallowing `/api/` (the dashboard stays crawlable
+  so crawlers can read its `noindex` metadata), a web app manifest, `/llms.txt`, and a Schema.org
   JSON-LD entity graph (SpritexAI as parent organization, RexiO as
   the parent ecosystem brand, RexiO Niuna as the
   SoftwareApplication with the real Free/Pro offers, Mohammad Sijan
