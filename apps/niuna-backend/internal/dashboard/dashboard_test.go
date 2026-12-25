@@ -542,6 +542,7 @@ func TestPatchRepositoryValidationAndSuccess(t *testing.T) {
 	invalid := []string{
 		`{"language":"fr"}`,
 		`{"ignore_paths":[123]}`,
+		`{"ignore_paths":null}`,
 		`{"custom_instructions":"` + strings.Repeat("x", 2001) + `"}`,
 		`{"unknown_field":true}`,
 		`{}`,
@@ -618,6 +619,9 @@ func TestParseIgnorePathsCaps(t *testing.T) {
 	raw, _ := json.Marshal(tooMany)
 	if _, message := parseIgnorePaths(raw); message == "" {
 		t.Fatal("101 ignore paths accepted")
+	}
+	if _, message := parseIgnorePaths(json.RawMessage(`null`)); message == "" {
+		t.Fatal("null ignore_paths accepted")
 	}
 	if _, message := parseIgnorePaths(
 		json.RawMessage(`["bad\u0001path"]`)); message == "" {

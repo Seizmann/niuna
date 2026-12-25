@@ -244,6 +244,12 @@ func (req patchRepositoryRequest) validate() (RepositoryPatch, string) {
 // parseIgnorePaths accepts a JSON array of globs or one glob per
 // line, trims blanks, and enforces the schema caps (100 paths).
 func parseIgnorePaths(raw json.RawMessage) ([]string, string) {
+	if string(raw) == "null" {
+		// json.Unmarshal of null into a slice succeeds as nil;
+		// without this check a malformed request would silently
+		// clear the saved ignore paths.
+		return nil, "ignore_paths must be an array of strings or a newline-separated string"
+	}
 	var lines []string
 	var asArray []string
 	if err := json.Unmarshal(raw, &asArray); err == nil {
