@@ -4,7 +4,7 @@ import { DocPage } from "@/components/doc-page";
 import { OPERATOR, PRODUCT_VISION, SITE, SUPPORT_EMAIL } from "@/lib/site";
 
 export const metadata: Metadata = {
-  title: `Terms of Service — ${SITE.name}`,
+  title: "Terms of Service",
   description:
     "The terms that govern your use of RexiO Niuna: service description, plans and billing through Polar, acceptable use, availability, liability, and termination.",
 };

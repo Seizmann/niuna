@@ -4,7 +4,7 @@ import { DocPage } from "@/components/doc-page";
 import { OPERATOR, PRODUCT_VISION, SITE, SUPPORT_EMAIL } from "@/lib/site";
 
 export const metadata: Metadata = {
-  title: `Privacy Policy — ${SITE.name}`,
+  title: "Privacy Policy",
   description:
     "What RexiO Niuna collects, what it never stores (your code), how diffs are processed transiently, which subprocessors are involved, and how to request deletion.",
 };

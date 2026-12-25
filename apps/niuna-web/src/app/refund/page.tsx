@@ -4,7 +4,7 @@ import { DocPage } from "@/components/doc-page";
 import { OPERATOR, SITE, SUPPORT_EMAIL } from "@/lib/site";
 
 export const metadata: Metadata = {
-  title: `Refund Policy — ${SITE.name}`,
+  title: "Refund Policy",
   description:
     "How to cancel your RexiO Niuna Pro subscription and when refunds are available. Refunds are processed by Polar, our merchant of record.",
 };

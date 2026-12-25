@@ -4,7 +4,7 @@ import { DocPage } from "@/components/doc-page";
 import { GITHUB_APP_URL, SITE } from "@/lib/site";
 
 export const metadata: Metadata = {
-  title: `Docs — ${SITE.name}`,
+  title: "Docs",
   description:
     "Install RexiO Niuna on your repositories, run @rexio-niuna commands, tune review settings per repository, and understand plans and limits.",
 };
