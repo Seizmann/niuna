@@ -172,6 +172,40 @@ Real secrets live only in server environment settings. Backend
 configuration, endpoints, the job queue, and home-server deployment are
 documented in [`apps/niuna-backend/README.md`](apps/niuna-backend/README.md).
 
+## 🖥️ Niuna Console (admin)
+
+`apps/niuna-admin` is the owner-only admin SPA (roadmap step 9):
+overview KPIs and review volume, installations and users with
+block/unblock, LLM model configuration, Polar billing summary, and
+TOTP enrollment. It talks only to the backend's `/api/v1/admin/*`
+API with the shared `.rexio.pro` session cookie; there are no
+secrets in the frontend.
+
+Deploy notes:
+
+- **Vercel**: separate project, root directory `apps/niuna-admin`,
+  domain `niuna-admin.rexio.pro`, env `VITE_API_BASE_URL`
+  (production: `https://niuna-api.rexio.pro`).
+- **Backend**: `CONSOLE_ORIGIN` is optional and defaults to
+  `https://niuna-admin.rexio.pro`; sign-in from the console uses
+  `return_to=/console`, which the backend allowlists exactly and
+  redirects back to the console origin after GitHub login.
+- **Granting admin** is a manual database action by the owner
+  (there is deliberately no API for it), after signing in once so
+  the user row exists:
+
+  ```sql
+  update public.users set is_admin = true where github_login = '…';
+  ```
+
+- **TOTP**: until the owner enrolls an authenticator (Console →
+  Settings → Enroll authenticator), the admin API works with
+  GitHub sign-in alone so enrollment can bootstrap, and the
+  console shows an enrollment prompt. After enrollment, sessions
+  need a 6-digit code (or a one-time recovery code) and stay
+  elevated for 12 hours. Recovery codes are shown once at
+  enrollment; store them in a password manager.
+
 ## 🗺️ Roadmap
 
 Each step lands as its own branch and pull request with human review.
@@ -194,7 +228,8 @@ Each step lands as its own branch and pull request with human review.
 - [ ] **8. Website** — 8a landing + dashboard UI per Figma design;
   8b GitHub sign-in + live dashboard data; 8c docs, privacy, terms,
   and refund pages live at /docs, /privacy, /terms, /refund
-- [ ] **9. Admin app** — installations, usage, revenue/cost, blocking
+- [ ] **9. Admin app** — Niuna Console: installations, usage,
+  revenue, blocking, LLM models, TOTP (implemented; deploy pending)
 - [ ] **10. Beta** on the maintainer's own repositories
 - [ ] **11. Public launch**
 
