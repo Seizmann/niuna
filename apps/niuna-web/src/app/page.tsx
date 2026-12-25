@@ -1,7 +1,6 @@
-import Image from "next/image";
 import Link from "next/link";
 
-import { HeaderAuth } from "@/components/header-auth";
+import { SiteFooter, SiteNav } from "@/components/site-chrome";
 import { Hero } from "@/components/hero";
 import {
   ArrowIcon,
@@ -23,15 +22,6 @@ import {
 import { Reveal } from "@/components/reveal";
 import { GITHUB_APP_URL } from "@/lib/site";
 
-function Logo() {
-  return (
-    <Link className="logo" href="/" aria-label="RexiO Niuna home">
-      <Image src="/niuna-avatar.png" alt="" width={34} height={34} />
-      RexiO Niuna
-    </Link>
-  );
-}
-
 const freeFeatures = [
   "2 repositories",
   "50 reviews / month",
@@ -52,17 +42,7 @@ export default function HomePage() {
     <main>
       <header className="hero">
         <div className="wrap">
-          <nav className="nav" aria-label="Main">
-            <Logo />
-            <div className="nav-links">
-              <a href="#product">Product</a>
-              <a href="#commands">Commands</a>
-              <a href="#how-it-works">How it works</a>
-              <a href="#pricing">Pricing</a>
-              <a href="#docs">Docs</a>
-            </div>
-            <HeaderAuth />
-          </nav>
+          <SiteNav />
         </div>
         <Hero />
       </header>
@@ -289,40 +269,7 @@ export default function HomePage() {
         </div>
       </section>
 
-      <footer>
-        <div className="wrap">
-          <div className="footer-grid">
-            <div>
-              <Logo />
-              <p>A second reviewer on every pull request. Comments only, in English or Bangla.</p>
-            </div>
-            <nav aria-label="Product">
-              <h4>Product</h4>
-              <ul>
-                <li><a href="#product">Features</a></li>
-                <li><a href="#commands">Commands</a></li>
-                <li><a href="#pricing">Pricing</a></li>
-              </ul>
-            </nav>
-            <nav aria-label="Resources">
-              <h4>Resources</h4>
-              <ul>
-                <li><a href="#docs">Docs</a></li>
-                <li><a href={GITHUB_APP_URL}>GitHub App</a></li>
-                <li><Link href="/dashboard">Dashboard</Link></li>
-              </ul>
-            </nav>
-            <nav aria-label="Legal">
-              <h4>Legal</h4>
-              <ul>
-                <li><a href="#docs">Privacy</a></li>
-                <li><a href="#docs">Terms</a></li>
-              </ul>
-            </nav>
-          </div>
-          <p className="footer-bottom">© 2026 SpritexAI · RexiO Niuna · Code never stored</p>
-        </div>
-      </footer>
+      <SiteFooter />
     </main>
   );
 }
