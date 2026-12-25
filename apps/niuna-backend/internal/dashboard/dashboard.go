@@ -283,7 +283,7 @@ type Options struct {
 	// StarCheck verifies the user starred the Niuna repository for
 	// the trial claim (githubapp.Client.HasStarred in main). Nil:
 	// the claim route answers 503 not_configured.
-	StarCheck func(ctx context.Context, githubInstallationID, githubUserID int64) (bool, error)
+	StarCheck func(ctx context.Context, githubUserID int64, login string) (bool, error)
 	// AdminStore backs /api/v1/admin/* (step 9); nil answers 503.
 	AdminStore AdminStore
 	// SecretBox encrypts LLM API keys and TOTP secrets at rest
@@ -307,7 +307,7 @@ type handler struct {
 	secureCookies  bool
 	allowedOrigins map[string]bool
 	billingClient  Billing
-	starCheck      func(ctx context.Context, githubInstallationID, githubUserID int64) (bool, error)
+	starCheck      func(ctx context.Context, githubUserID int64, login string) (bool, error)
 	starCacheMu    sync.Mutex
 	starCache      map[int64]starCacheEntry
 	adminStore     AdminStore

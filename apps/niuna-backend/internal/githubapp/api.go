@@ -57,6 +57,18 @@ func IsForbidden(err error) bool {
 	return errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden
 }
 
+// IsRateLimited reports whether err is a GitHub rate-limit response
+// (429, or 403 whose message names the rate limit).
+func IsRateLimited(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	return apiErr.StatusCode == http.StatusTooManyRequests ||
+		(apiErr.StatusCode == http.StatusForbidden &&
+			strings.Contains(strings.ToLower(apiErr.Message), "rate limit"))
+}
+
 // PullRequest is the review engine's view of a PR. Title/body are
 // untrusted input, held in memory only, never stored or logged.
 type PullRequest struct {
@@ -603,20 +615,77 @@ func (c *Client) ListInstallationRepositories(
 }
 
 // MaxStargazerPages caps star-trial verification pagination
-// (50 pages x 100 = 5,000 stargazers scanned per claim check).
+// (50 pages x 100 = 5,000 entries scanned per claim check).
 const MaxStargazerPages = 50
 
-// HasStarred reports whether githubUserID has starred repoFullName,
-// paginating GET /repos/{owner}/{repo}/stargazers?per_page=100 via
-// the Link header with the installation token. Matching is by
-// numeric user ID, never login (logins can be renamed/reused).
+// HasStarred reports whether the user has starred repoFullName.
+//
+// The claimant's own installation token cannot be used: it is scoped
+// to the claimant's repositories, and the trial repository is not one
+// of them, so GitHub answers 403 "Resource not accessible by
+// integration" for every claimant except the repository owner (the
+// production bug behind the first rexioai claim). Instead:
+//
+//  1. Look up the installation that covers repoFullName itself
+//     (GET /repos/{owner}/{repo}/installation, app JWT) and paginate
+//     its stargazers with that installation's token, matching the
+//     numeric user ID (never login: logins can be renamed/reused).
+//  2. If that path is unavailable (app not installed on the trial
+//     repository, token rejected), fall back to the public
+//     GET /users/{login}/starred list, matching full_name. The
+//     stargazers endpoint itself requires authentication, so it
+//     cannot be the unauthenticated fallback.
+//
 // Exceeding MaxStargazerPages without a match is a clear error, not
 // a silent "not starred": the caller must not deny a trial on an
 // incomplete scan.
-func (c *Client) HasStarred(ctx context.Context, installationID int64,
-	repoFullName string, githubUserID int64) (bool, error) {
+func (c *Client) HasStarred(ctx context.Context, repoFullName string,
+	githubUserID int64, login string) (bool, error) {
 	if githubUserID <= 0 {
-		return false, fmt.Errorf("list stargazers: user id must be positive")
+		return false, fmt.Errorf("verify star: user id must be positive")
+	}
+	starred, err := c.hasStarredViaRepoInstallation(ctx, repoFullName, githubUserID)
+	if err == nil {
+		return starred, nil
+	}
+	if login == "" || !starFallbackAllowed(err) {
+		return false, err
+	}
+	return c.hasStarredPublic(ctx, repoFullName, login)
+}
+
+// errStarScanIncomplete marks a pagination scan that hit the page
+// cap without a match: verification is inconclusive, not negative.
+var errStarScanIncomplete = errors.New("cannot verify star")
+
+// starFallbackAllowed reports whether an installation-path failure
+// may degrade to the public starred list: expected GitHub answers
+// (403 permission, 404 app not installed on the trial repo, rate
+// limit, 5xx), network failures, and an incomplete stargazer scan
+// (the public list is newest-first, so a just-starred trial repo
+// is found early). Local integrity failures — pagination URL
+// mismatch, unparsable responses — never degrade silently.
+func starFallbackAllowed(err error) bool {
+	if errors.Is(err, errStarScanIncomplete) || IsRateLimited(err) ||
+		IsForbidden(err) || IsNotFound(err) {
+		return true
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode >= 500
+	}
+	var netErr *url.Error
+	return errors.As(err, &netErr)
+}
+
+// hasStarredViaRepoInstallation paginates the trial repository's
+// stargazers with the token of the installation covering that
+// repository.
+func (c *Client) hasStarredViaRepoInstallation(ctx context.Context,
+	repoFullName string, githubUserID int64) (bool, error) {
+	installationID, err := c.repoInstallationID(ctx, repoFullName)
+	if err != nil {
+		return false, err
 	}
 	token, err := c.InstallationToken(ctx, installationID)
 	if err != nil {
@@ -626,32 +695,12 @@ func (c *Client) HasStarred(ctx context.Context, installationID int64,
 	for page := 1; ; page++ {
 		if page > MaxStargazerPages {
 			return false, fmt.Errorf(
-				"list stargazers: more than %d pages (%d stargazers); cannot verify star",
-				MaxStargazerPages, MaxStargazerPages*100)
+				"list stargazers: more than %d pages (%d stargazers): %w",
+				MaxStargazerPages, MaxStargazerPages*100, errStarScanIncomplete)
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, next, nil)
+		body, link, err := c.getPage(ctx, "list stargazers", next, token)
 		if err != nil {
-			return false, fmt.Errorf("list stargazers: build request: %w", err)
-		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		req.Header.Set("Accept", "application/vnd.github+json")
-		req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-		req.Header.Set("User-Agent", c.userAgent)
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			return false, fmt.Errorf("list stargazers: %w", err)
-		}
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes))
-		_ = resp.Body.Close()
-		if readErr != nil {
-			return false, fmt.Errorf("list stargazers: read response: %w", readErr)
-		}
-		if resp.StatusCode != http.StatusOK {
-			return false, &APIError{
-				StatusCode: resp.StatusCode,
-				Message:    githubErrorMessage(body),
-				Op:         "list stargazers",
-			}
+			return false, err
 		}
 		var stargazers []struct {
 			ID int64 `json:"id"`
@@ -664,18 +713,123 @@ func (c *Client) HasStarred(ctx context.Context, installationID int64,
 				return true, nil
 			}
 		}
-		next = nextLink(resp.Header.Get("Link"))
-		if next == "" {
+		if next = nextLink(link); next == "" {
 			return false, nil
 		}
-		// Never send the installation token to a host other than
-		// the configured API base, whatever the Link header says.
-		base, baseErr := url.Parse(c.baseURL)
-		target, targetErr := url.Parse(next)
-		if baseErr != nil || targetErr != nil || target.Host != base.Host {
-			return false, fmt.Errorf("list stargazers: unexpected pagination URL")
+		if err := c.checkPaginationURL("list stargazers", next); err != nil {
+			return false, err
 		}
 	}
+}
+
+// hasStarredPublic paginates the user's public starred list
+// (unauthenticated; the endpoint is public while stargazers is not)
+// and matches the repository full name.
+func (c *Client) hasStarredPublic(ctx context.Context,
+	repoFullName, login string) (bool, error) {
+	next := c.baseURL + "/users/" + url.PathEscape(login) +
+		"/starred?per_page=100"
+	for page := 1; ; page++ {
+		if page > MaxStargazerPages {
+			// Newest-first ordering means a trial star lands on
+			// the first pages; the cap only binds accounts with
+			// >5,000 older stars and no recent trial star, for
+			// whom verification stays inconclusive (documented
+			// boundary in REQUIREMENT.md).
+			return false, fmt.Errorf(
+				"list starred repositories: more than %d pages: %w",
+				MaxStargazerPages, errStarScanIncomplete)
+		}
+		body, link, err := c.getPage(ctx, "list starred repositories", next, "")
+		if err != nil {
+			return false, err
+		}
+		var starred []struct {
+			FullName string `json:"full_name"`
+		}
+		if err := json.Unmarshal(body, &starred); err != nil {
+			return false, fmt.Errorf(
+				"list starred repositories: parse response: %w", err)
+		}
+		for _, repo := range starred {
+			if strings.EqualFold(repo.FullName, repoFullName) {
+				return true, nil
+			}
+		}
+		if next = nextLink(link); next == "" {
+			return false, nil
+		}
+		if err := c.checkPaginationURL("list starred repositories", next); err != nil {
+			return false, err
+		}
+	}
+}
+
+// repoInstallationID resolves the GitHub App installation covering a
+// repository, authenticated with the app JWT.
+func (c *Client) repoInstallationID(ctx context.Context,
+	repoFullName string) (int64, error) {
+	jwt, err := c.AppJWT()
+	if err != nil {
+		return 0, err
+	}
+	body, _, err := c.getPage(ctx, "get repository installation",
+		c.baseURL+repoPath(repoFullName)+"/installation", jwt)
+	if err != nil {
+		return 0, err
+	}
+	var installation struct {
+		ID int64 `json:"id"`
+	}
+	if err := json.Unmarshal(body, &installation); err != nil ||
+		installation.ID <= 0 {
+		return 0, fmt.Errorf("get repository installation: parse response")
+	}
+	return installation.ID, nil
+}
+
+// getPage performs one GET (bearer token when non-empty) and returns
+// the body plus the Link header. Non-200 answers are APIErrors.
+func (c *Client) getPage(ctx context.Context, op, target, token string) ([]byte, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: build request: %w", op, err)
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	req.Header.Set("User-Agent", c.userAgent)
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: %w", op, err)
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxAPIResponseBytes))
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return nil, "", fmt.Errorf("%s: read response: %w", op, readErr)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", &APIError{
+			StatusCode: resp.StatusCode,
+			Message:    githubErrorMessage(body),
+			Op:         op,
+		}
+	}
+	return body, resp.Header.Get("Link"), nil
+}
+
+// checkPaginationURL refuses pagination URLs pointing at a host other
+// than the configured API base, whatever the Link header says, so a
+// token is never sent elsewhere.
+func (c *Client) checkPaginationURL(op, next string) error {
+	base, baseErr := url.Parse(c.baseURL)
+	target, targetErr := url.Parse(next)
+	if baseErr != nil || targetErr != nil || target.Host != base.Host {
+		return fmt.Errorf("%s: unexpected pagination URL", op)
+	}
+	return nil
 }
 
 // nextLink extracts the rel="next" URL from a GitHub Link header.
