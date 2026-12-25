@@ -10,6 +10,7 @@ import {
   useApiData,
   useDashboard,
 } from "@/components/dashboard-provider";
+import { Avatar } from "@/components/avatar";
 import { ApiError, fetchSettings, logout, planLabel } from "@/lib/api";
 import { GITHUB_APP_URL } from "@/lib/site";
 
@@ -57,9 +58,7 @@ export default function SettingsPage() {
         <h2 id="github-account">GitHub account</h2>
         <p className="panel-sub">Signed in with GitHub only</p>
         <div className="account-row">
-          <span className="avatar" aria-hidden="true">
-            {user.login.charAt(0).toUpperCase()}
-          </span>
+          <Avatar login={user.login} avatarUrl={user.avatar_url} size={56} />
           <div>
             <b>{user.display_name ?? user.login}</b>
             <small>
