@@ -7,7 +7,26 @@ import {
   NoInstallationPanel,
   useDashboard,
 } from "@/components/dashboard-provider";
-import { formatDate, formatRelativeTime } from "@/lib/api";
+import { EmptyState, StatusPill, UsageMeter } from "@/components/dashboard-ui";
+import {
+  BookIcon,
+  BoltIcon,
+  CheckIcon,
+  ExternalIcon,
+  FolderIcon,
+  GithubIcon,
+  LayersIcon,
+} from "@/components/icons";
+import { formatDate, formatRelativeTime, planLabel } from "@/lib/api";
+import { GITHUB_APP_URL } from "@/lib/site";
+
+const PRO_FEATURES = [
+  "500 reviews / month",
+  "Unlimited repositories",
+  "Stronger review model",
+  "English + Bangla reviews",
+  "Cancel anytime",
+];
 
 export function OverviewClient() {
   const { overview, loading } = useDashboard();
@@ -19,129 +38,202 @@ export function OverviewClient() {
   }
   const { usage, repositories, recent_reviews: recentReviews, plan } = overview;
   const repoLimit = repositories.limit;
-  const repoPercent =
-    repoLimit === null
-      ? 0
-      : Math.min(100, (repositories.active / repoLimit) * 100);
+  const remaining = Math.max(0, usage.limit - usage.used);
+  const usagePercent =
+    usage.limit > 0 ? Math.min(100, Math.round((usage.used / usage.limit) * 100)) : 0;
 
   return (
     <>
       <div className="stat-grid">
         <div className="stat-card">
-          <span className="mono">Reviews this cycle</span>
-          <b>{usage.used} / {usage.limit}</b>
-          <p>Resets {formatDate(usage.resets_at)}</p>
-          <div
-            className="progress"
-            role="img"
-            aria-label={`${usage.used} of ${usage.limit} reviews used`}
-          >
-            <i style={{ width: `${Math.min(100, (usage.used / usage.limit) * 100)}%` }} />
-          </div>
+          <span className="kpi-label">Reviews this cycle</span>
+          <b className="kpi-value">
+            {usage.used}
+            <small> / {usage.limit}</small>
+          </b>
+          <p className="kpi-sub">
+            {usagePercent}% used · resets {formatDate(usage.resets_at)}
+          </p>
+          <UsageMeter
+            used={usage.used}
+            limit={usage.limit}
+            label={`${usage.used} of ${usage.limit} reviews used`}
+          />
         </div>
         <div className="stat-card">
-          <span className="mono">Active repositories</span>
-          <b>
+          <span className="kpi-label">Active repositories</span>
+          <b className="kpi-value">
             {repositories.active}
-            {repoLimit === null ? "" : ` / ${repoLimit}`}
+            {repoLimit === null ? null : <small> / {repoLimit}</small>}
           </b>
-          <p>
+          <p
+            className={`kpi-sub${
+              repoLimit !== null && repositories.active >= repoLimit
+                ? " kpi-sub-warn"
+                : ""
+            }`}
+          >
             {repoLimit === null
-              ? "Unlimited on the Pro plan"
+              ? `Unlimited on Pro · ${repositories.total} connected`
               : repositories.active >= repoLimit
-                ? "Free plan limit reached"
-                : `${repoLimit - repositories.active} slot${repoLimit - repositories.active === 1 ? "" : "s"} left on the Free plan`}
+                ? `Free plan limit reached · ${repositories.total} connected`
+                : `${repoLimit - repositories.active} slot${repoLimit - repositories.active === 1 ? "" : "s"} left · ${repositories.total} connected`}
           </p>
           {repoLimit === null ? null : (
-            <div
-              className="progress amber"
-              role="img"
-              aria-label={`${repositories.active} of ${repoLimit} repositories active`}
-            >
-              <i style={{ width: `${repoPercent}%` }} />
-            </div>
+            <UsageMeter
+              used={repositories.active}
+              limit={repoLimit}
+              label={`${repositories.active} of ${repoLimit} repositories active`}
+            />
           )}
         </div>
         <div className="stat-card">
-          <span className="mono">Inline comments</span>
-          <b>10 max</b>
-          <p>Per review, severity-ranked</p>
+          <span className="kpi-label">Reviews remaining</span>
+          <b className="kpi-value">{remaining}</b>
+          <p className={`kpi-sub${remaining === 0 ? " kpi-sub-warn" : ""}`}>
+            {remaining === 0
+              ? `Limit reached · resets ${formatDate(usage.resets_at)}`
+              : `Until ${formatDate(usage.cycle_end)} · each command counts as 1`}
+          </p>
         </div>
         <div className="stat-card">
-          <span className="mono">Code stored</span>
-          <b>0 lines</b>
-          <p>Metadata only, always</p>
+          <span className="kpi-label">Current plan</span>
+          <b className="kpi-value">{planLabel(plan)}</b>
+          <p className="kpi-sub">
+            {plan === "paid"
+              ? "$9 / month · unlimited repositories"
+              : "$0 · 2 repositories · 50 reviews / month"}
+          </p>
         </div>
+      </div>
+
+      <div className="quick-actions" aria-label="Quick actions">
+        <a className="quick-action" href={GITHUB_APP_URL}>
+          <span className="qa-icon"><GithubIcon size={18} /></span>
+          <span>
+            <b>Manage installation</b>
+            <small>Repository access on GitHub</small>
+          </span>
+        </a>
+        <Link className="quick-action" href="/dashboard/repositories">
+          <span className="qa-icon"><FolderIcon size={18} /></span>
+          <span>
+            <b>Repository settings</b>
+            <small>Language and ignore paths</small>
+          </span>
+        </Link>
+        <Link className="quick-action" href="/docs">
+          <span className="qa-icon"><BookIcon size={18} /></span>
+          <span>
+            <b>Read the docs</b>
+            <small>Commands, plans and privacy</small>
+          </span>
+        </Link>
+        <Link className="quick-action" href="/dashboard/billing">
+          <span className="qa-icon"><BoltIcon size={18} /></span>
+          <span>
+            <b>{plan === "paid" ? "Manage billing" : "Upgrade to Pro"}</b>
+            <small>{plan === "paid" ? "Subscription and invoices" : "$9/mo · 500 reviews"}</small>
+          </span>
+        </Link>
       </div>
 
       <div className="overview-grid">
         <section className="panel" aria-labelledby="recent-reviews">
-          <h2 id="recent-reviews">Recent reviews</h2>
-          <p className="panel-sub">Metadata only — no code or diffs stored</p>
-          <div style={{ marginTop: 12 }}>
-            {recentReviews.length === 0 ? (
-              <p className="muted">
-                No reviews yet. Open a pull request on an active repository and
-                Niuna will post its first review.
-              </p>
-            ) : (
-              recentReviews.map((review) => (
-                <div
-                  className="review-row"
-                  key={`${review.repository}-${review.pr_number}`}
-                >
-                  <span className="review-dot" aria-hidden="true" />
-                  <div>
-                    <b>{review.repository}</b>
-                    <small>PR #{review.pr_number}</small>
-                  </div>
-                  <span
-                    className={`status${review.status === "completed" ? "" : " warn"}`}
-                  >
-                    {review.status.replaceAll("_", " ")}
-                  </span>
-                  <span className="review-time">
-                    {formatRelativeTime(review.last_reviewed_at ?? review.updated_at)}
-                  </span>
-                </div>
-              ))
-            )}
+          <div className="card-head">
+            <div>
+              <h2 id="recent-reviews">Recent reviews</h2>
+              <p className="panel-sub">Metadata only — no code or diffs stored</p>
+            </div>
+            <Link className="btn btn-outline btn-small" href="/dashboard/repositories">
+              Repositories
+            </Link>
           </div>
+          {recentReviews.length === 0 ? (
+            <EmptyState icon={<LayersIcon size={24} />} title="No reviews yet">
+              Open a pull request on an active repository and Niuna will post
+              its first review automatically.
+            </EmptyState>
+          ) : (
+            <div>
+              {recentReviews.map((review) => {
+                const done = review.status === "completed";
+                return (
+                  <div
+                    className="review-row"
+                    key={`${review.repository}-${review.pr_number}`}
+                  >
+                    <span
+                      className={`review-icon${done ? "" : " review-icon-warn"}`}
+                      aria-hidden="true"
+                    >
+                      <LayersIcon size={16} />
+                    </span>
+                    <span className="review-text">
+                      <b>
+                        <a
+                          href={`https://github.com/${review.repository}/pull/${review.pr_number}`}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          {review.repository}
+                        </a>
+                      </b>
+                      <small>
+                        Pull request #{review.pr_number}{" "}
+                        <ExternalIcon size={11} />
+                      </small>
+                    </span>
+                    <StatusPill tone={done ? "ok" : "warn"}>
+                      {review.status.replaceAll("_", " ")}
+                    </StatusPill>
+                    <span className="review-time">
+                      {formatRelativeTime(
+                        review.last_reviewed_at ?? review.updated_at,
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </section>
 
-        {plan === "paid" ? (
-          <aside className="go-pro" aria-labelledby="pro-active">
-            <span className="popular">Pro active</span>
-            <h2 id="pro-active">You are on Pro</h2>
-            <p className="price">$9 <small>/ month per installation</small></p>
-            <ul>
-              {["500 reviews / month", "Unlimited repositories", "Stronger review model", "English + Bangla reviews", "Cancel anytime"].map((f) => (
-                <li key={f}><span aria-hidden="true">+</span>{f}</li>
-              ))}
-            </ul>
-            <Link className="btn btn-primary" href="/dashboard/billing">Manage billing</Link>
-            <small>Secure checkout by Polar · VAT included</small>
-          </aside>
-        ) : (
-          <aside className="go-pro" aria-labelledby="go-pro">
-            <span className="popular">Most popular</span>
-            <h2 id="go-pro">Go Pro</h2>
-            <p className="price">$9 <small>/ month per installation</small></p>
-            <ul>
-              {["500 reviews / month", "Unlimited repositories", "Stronger review model", "English + Bangla reviews", "Cancel anytime"].map((f) => (
-                <li key={f}><span aria-hidden="true">+</span>{f}</li>
-              ))}
-            </ul>
-            <Link className="btn btn-primary" href="/dashboard/billing">Upgrade to Pro</Link>
-            <small>Secure checkout by Polar · VAT included</small>
-          </aside>
-        )}
+        <aside className="go-pro" aria-labelledby="plan-card">
+          <span className="popular">{plan === "paid" ? "Pro active" : "Most popular"}</span>
+          <h2 id="plan-card">{plan === "paid" ? "You are on Pro" : "Go Pro"}</h2>
+          <p className="price">
+            $9 <small>/ month per installation</small>
+          </p>
+          <ul>
+            {PRO_FEATURES.map((feature) => (
+              <li key={feature}>
+                <span aria-hidden="true"><CheckIcon size={14} /></span>
+                {feature}
+              </li>
+            ))}
+          </ul>
+          <UsageMeter
+            used={usage.used}
+            limit={usage.limit}
+            label={`${usage.used} of ${usage.limit} reviews used this cycle`}
+          />
+          <p className="kpi-sub" style={{ color: "#8fa89a", fontSize: 13, marginBottom: 16 }}>
+            {usage.used} of {usage.limit} reviews used · resets{" "}
+            {formatDate(usage.resets_at)}
+          </p>
+          <Link className="btn btn-primary" href="/dashboard/billing">
+            {plan === "paid" ? "Manage billing" : "Upgrade to Pro"}
+          </Link>
+          <small>Secure checkout by Polar · VAT included</small>
+        </aside>
       </div>
 
       <section className="panel" aria-labelledby="talk">
         <h2 id="talk">Talk to Niuna in the PR</h2>
-        <p className="muted" style={{ marginTop: 6 }}>
-          PR author and collaborators only · each command counts as 1 review
+        <p className="panel-sub">
+          PR author and collaborators only · each command counts as 1 review ·
+          code is never stored
         </p>
         <div className="cmd-strip">
           <div><p className="mono">@rexio-niuna review</p><p>Force a fresh full review</p></div>
