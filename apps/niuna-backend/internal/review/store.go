@@ -28,6 +28,7 @@ type Context struct {
 	Plan               string
 	InstallationStatus string
 	RepositoryID       string // uuid
+	GitHubRepositoryID int64
 	RepoFullName       string
 	RepoActive         bool
 	RepoEnabled        bool
@@ -42,9 +43,19 @@ type Context struct {
 	AutoApprove bool
 	AutoMerge   bool
 	// Prior review state (zero when never reviewed).
-	LastReviewedSHA  string
+	LastReviewedSHA string
+	// SummaryCommentID is the one status comment's ID (the summary
+	// comment and the status comment are the same comment; the field
+	// keeps its historical name). StatusCommentID mirrors it.
 	SummaryCommentID int64
-	ReviewStatus     string
+	StatusCommentID  int64
+	// StatusState is the last recorded status-comment transition
+	// (reviewing/reviewed/fixing/fixed/failed/...), metadata only.
+	StatusState string
+	// StatusHeadSHA is the head the last status transition described;
+	// it guards stale triggers from overwriting a newer state.
+	StatusHeadSHA string
+	ReviewStatus  string
 	// Finding counts of the latest completed review (of
 	// LastReviewedSHA) and auto-fix state for this PR.
 	CriticalCount   int
@@ -145,6 +156,17 @@ type Store interface {
 	// RecordAudit writes one audit_log row for a bot autonomy action
 	// (actor null). Metadata holds counts/SHAs only, never code.
 	RecordAudit(ctx context.Context, action, targetType, targetID string, metadata map[string]any) error
+	// ClaimStatusComment serializes the status comment's
+	// create-or-edit step for one PR under a short lease, returning
+	// the stored comment ID. Held means another trigger owns the
+	// step right now.
+	ClaimStatusComment(ctx context.Context, c Context, prNumber int, headSHA, state string) (StatusClaim, error)
+	// RecordStatusComment stores the status comment ID/state and
+	// clears the claim; only the claim owner may record.
+	RecordStatusComment(ctx context.Context, c Context, prNumber int, commentID int64, state, claimToken string) error
+	// ReleaseStatusClaim clears the owner's status claim without
+	// recording (the update did not happen).
+	ReleaseStatusClaim(ctx context.Context, c Context, prNumber int, claimToken string) error
 	MarkSkipped(ctx context.Context, c Context, prNumber int, headSHA string) error
 	MarkFailed(ctx context.Context, c Context, prNumber int, headSHA string) error
 	UsageStatus(ctx context.Context, deliveryID string) (string, error)
@@ -180,7 +202,7 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 	var trialEndsAt *time.Time
 	err := s.pool.QueryRow(ctx, `
 		select i.id, i.github_installation_id, i.plan, i.trial_ends_at, i.status,
-		       r.id, r.full_name, r.is_active, r.is_enabled,
+		       r.id, r.github_repo_id, r.full_name, r.is_active, r.is_enabled,
 		       r.removed_at is not null, r.language, r.ignore_paths,
 		       r.custom_instructions,
 		       r.auto_fix, r.auto_approve, r.auto_merge
@@ -190,7 +212,8 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 		githubInstallationID, githubRepoID).Scan(
 		&c.InstallationID, &c.GitHubInstallationID, &storedPlan, &trialEndsAt,
 		&c.InstallationStatus,
-		&c.RepositoryID, &c.RepoFullName, &c.RepoActive, &c.RepoEnabled,
+		&c.RepositoryID, &c.GitHubRepositoryID, &c.RepoFullName,
+		&c.RepoActive, &c.RepoEnabled,
 		&c.RepoRemoved, &c.Language, &c.IgnorePaths, &customInstructions,
 		&c.AutoFix, &c.AutoApprove, &c.AutoMerge)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -205,14 +228,19 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 	}
 	var lastSHA *string
 	var commentID *int64
+	var statusState *string
+	var statusHeadSHA *string
 	var lastFixSHA *string
 	err = s.pool.QueryRow(ctx, `
-		select last_reviewed_sha, summary_comment_id, status,
+		select last_reviewed_sha,
+		       coalesce(status_comment_id, summary_comment_id),
+		       status_state, status_head_sha, status,
 		       critical_count, warning_count, suggestion_count,
 		       fix_attempts, last_fix_sha
 		from public.reviews
 		where repository_id = $1 and pr_number = $2`,
-		c.RepositoryID, prNumber).Scan(&lastSHA, &commentID, &c.ReviewStatus,
+		c.RepositoryID, prNumber).Scan(&lastSHA, &commentID, &statusState,
+		&statusHeadSHA, &c.ReviewStatus,
 		&c.CriticalCount, &c.WarningCount, &c.SuggestionCount,
 		&c.FixAttempts, &lastFixSHA)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -223,6 +251,13 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 	}
 	if commentID != nil {
 		c.SummaryCommentID = *commentID
+		c.StatusCommentID = *commentID
+	}
+	if statusState != nil {
+		c.StatusState = *statusState
+	}
+	if statusHeadSHA != nil {
+		c.StatusHeadSHA = *statusHeadSHA
 	}
 	if lastFixSHA != nil {
 		c.LastFixSHA = *lastFixSHA
@@ -314,15 +349,21 @@ func (s *DBStore) MarkCompleted(ctx context.Context, c Context, prNumber int, he
 		insert into public.reviews
 			(installation_id, repository_id, pr_number, head_sha,
 			 last_reviewed_sha, status, summary_comment_id, last_reviewed_at,
-			 model_name, critical_count, warning_count, suggestion_count)
+			 model_name, critical_count, warning_count, suggestion_count,
+			 status_comment_id, status_state, status_head_sha)
 		values ($1, $2, $3, $4, $4, 'completed', $5, now(), $6,
-		        coalesce($7, 0), coalesce($8, 0), coalesce($9, 0))
+		        coalesce($7, 0), coalesce($8, 0), coalesce($9, 0),
+		        $5, 'reviewed', $4)
 		on conflict (repository_id, pr_number) do update set
 			head_sha = excluded.head_sha,
 			last_reviewed_sha = excluded.head_sha,
 			status = 'completed',
 			summary_comment_id = coalesce(excluded.summary_comment_id,
 				public.reviews.summary_comment_id),
+			status_comment_id = coalesce(excluded.status_comment_id,
+				public.reviews.status_comment_id),
+			status_state = 'reviewed',
+			status_head_sha = excluded.head_sha,
 			last_reviewed_at = now(),
 			model_name = excluded.model_name,
 			critical_count = coalesce($7, public.reviews.critical_count),
@@ -705,6 +746,115 @@ func (s *DBStore) RecordAudit(ctx context.Context, action, targetType, targetID 
 		values (null, $1, $2, $3, $4::jsonb)`,
 		action, targetType, targetID, string(raw)); err != nil {
 		return fmt.Errorf("record audit: %w", err)
+	}
+	return nil
+}
+
+// ErrStatusClaimLost means the caller's token no longer owns the
+// status-comment claim (lease expired and another trigger took over).
+var ErrStatusClaimLost = errors.New("status comment claim no longer owned")
+
+// ClaimStatusComment exclusively claims the status comment's
+// create-or-edit step for one PR. The review row is created when
+// needed (a fix or status line can precede any completed review),
+// then locked: a live claim owned by another trigger reports Held,
+// an expired claim is taken over atomically. The stored comment ID
+// (status_comment_id, falling back to the legacy summary_comment_id)
+// is returned so the owner edits in place instead of searching.
+func (s *DBStore) ClaimStatusComment(ctx context.Context, c Context, prNumber int, headSHA, state string) (StatusClaim, error) {
+	token, err := newClaimToken()
+	if err != nil {
+		return StatusClaim{}, err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return StatusClaim{}, fmt.Errorf("begin claim status comment: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `
+		insert into public.reviews
+			(installation_id, repository_id, pr_number, head_sha, status)
+		values ($1, $2, $3, $4, 'running')
+		on conflict (repository_id, pr_number) do nothing`,
+		c.InstallationID, c.RepositoryID, prNumber, headSHA); err != nil {
+		return StatusClaim{}, fmt.Errorf("ensure review row for status claim: %w", err)
+	}
+	var commentID *int64
+	var claimToken *string
+	var claimLive bool
+	if err := tx.QueryRow(ctx, `
+		select coalesce(status_comment_id, summary_comment_id),
+		       status_claim_token,
+		       coalesce(status_claim_expires_at > now(), false)
+		from public.reviews
+		where repository_id = $1 and pr_number = $2
+		for update`, c.RepositoryID, prNumber).Scan(
+		&commentID, &claimToken, &claimLive); err != nil {
+		return StatusClaim{}, fmt.Errorf("lock review row for status claim: %w", err)
+	}
+	if claimLive && claimToken != nil && *claimToken != "" {
+		return StatusClaim{Held: true}, nil
+	}
+	if _, err := tx.Exec(ctx, `
+		update public.reviews
+		set status_claim_token = $3,
+		    status_claim_expires_at = now() + make_interval(secs => $4),
+		    status_state = $5,
+		    status_head_sha = $6
+		where repository_id = $1 and pr_number = $2`,
+		c.RepositoryID, prNumber, token, StatusClaimLease.Seconds(),
+		state, headSHA); err != nil {
+		return StatusClaim{}, fmt.Errorf("claim status comment: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return StatusClaim{}, fmt.Errorf("commit claim status comment: %w", err)
+	}
+	claim := StatusClaim{Token: token}
+	if commentID != nil {
+		claim.CommentID = *commentID
+	}
+	return claim, nil
+}
+
+// RecordStatusComment stores the status comment ID and state and
+// clears the claim. summary_comment_id is mirrored so the summary
+// and status comment stay the same comment for every reader. Only
+// the claim owner may record; a stale owner gets ErrStatusClaimLost
+// and changes nothing (marker adoption recovers the ID later).
+func (s *DBStore) RecordStatusComment(ctx context.Context, c Context, prNumber int, commentID int64, state, claimToken string) error {
+	tag, err := s.pool.Exec(ctx, `
+		update public.reviews
+		set status_comment_id = $3,
+		    summary_comment_id = $3,
+		    status_state = $4,
+		    status_claim_token = null,
+		    status_claim_expires_at = null
+		where repository_id = $1 and pr_number = $2
+		  and status_claim_token = $5`,
+		c.RepositoryID, prNumber, commentID, state, claimToken)
+	if err != nil {
+		return fmt.Errorf("record status comment: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrStatusClaimLost
+	}
+	return nil
+}
+
+// ReleaseStatusClaim clears the owner's claim when the update did
+// not happen, so the next trigger can claim immediately instead of
+// waiting for lease expiry. A stale owner's release is a no-op.
+func (s *DBStore) ReleaseStatusClaim(ctx context.Context, c Context, prNumber int, claimToken string) error {
+	if claimToken == "" {
+		return nil
+	}
+	if _, err := s.pool.Exec(ctx, `
+		update public.reviews
+		set status_claim_token = null, status_claim_expires_at = null
+		where repository_id = $1 and pr_number = $2
+		  and status_claim_token = $3`,
+		c.RepositoryID, prNumber, claimToken); err != nil {
+		return fmt.Errorf("release status claim: %w", err)
 	}
 	return nil
 }

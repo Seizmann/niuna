@@ -342,11 +342,45 @@ func TestIntegrationReviewStoreAndModels(t *testing.T) {
 		t.Fatalf("takeover finalize: %v", err)
 	}
 
+	// Status comment claim: one owner serializes create-or-edit,
+	// concurrent claimants are held, only the owner records, and the
+	// recorded ID/state load back as the summary/status comment.
+	statusClaim, err := store.ClaimStatusComment(ctx, rctx, 7, headSHA,
+		StatusReviewing)
+	if err != nil || statusClaim.Held || statusClaim.Token == "" ||
+		statusClaim.CommentID != 4242 {
+		t.Fatalf("claim status comment = %+v, %v", statusClaim, err)
+	}
+	heldClaim, err := store.ClaimStatusComment(ctx, rctx, 7, headSHA,
+		StatusFixing)
+	if err != nil || !heldClaim.Held {
+		t.Fatalf("concurrent status claim = %+v, %v, want held", heldClaim, err)
+	}
+	if err := store.RecordStatusComment(ctx, rctx, 7, 5555,
+		StatusReviewed, "not-the-owner"); !errors.Is(err, ErrStatusClaimLost) {
+		t.Fatalf("non-owner record err = %v, want ErrStatusClaimLost", err)
+	}
+	if err := store.RecordStatusComment(ctx, rctx, 7, 5555,
+		StatusReviewed, statusClaim.Token); err != nil {
+		t.Fatalf("record status comment: %v", err)
+	}
+	// After recording, the claim is free and returns the new ID.
+	nextClaim, err := store.ClaimStatusComment(ctx, rctx, 7, headSHA,
+		StatusFixing)
+	if err != nil || nextClaim.Held || nextClaim.CommentID != 5555 {
+		t.Fatalf("claim after record = %+v, %v", nextClaim, err)
+	}
+	if err := store.ReleaseStatusClaim(ctx, rctx, 7,
+		nextClaim.Token); err != nil {
+		t.Fatalf("release status claim: %v", err)
+	}
+
 	rctx, err = store.LoadContext(ctx, installationGitHubID, repoGitHubID, 7)
 	if err != nil {
 		t.Fatalf("reload context: %v", err)
 	}
-	if rctx.LastReviewedSHA != headSHA || rctx.SummaryCommentID != 4242 ||
+	if rctx.LastReviewedSHA != headSHA || rctx.SummaryCommentID != 5555 ||
+		rctx.StatusCommentID != 5555 || rctx.StatusState != StatusFixing ||
 		rctx.ReviewStatus != "completed" {
 		t.Fatalf("prior review state wrong: %+v", rctx)
 	}

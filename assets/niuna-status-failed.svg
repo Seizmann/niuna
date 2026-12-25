@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 220" width="1200" height="220" role="img" aria-labelledby="title desc">
+  <title id="title">Niuna. — needs attention</title>
+  <desc id="desc">Animated Niuna banner: needs attention.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#06100C"/>
+      <stop offset="0.6" stop-color="#081711"/>
+      <stop offset="1" stop-color="#0A2018"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="-0.6" y1="0" x2="0" y2="0">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="0.5" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+      <animate attributeName="x1" values="-0.6;1.1" dur="6s" repeatCount="indefinite"/>
+      <animate attributeName="x2" values="0;1.7" dur="6s" repeatCount="indefinite"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#10B981" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#10B981" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="dots" width="26" height="26" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1.5" fill="#FFFFFF" opacity="0.05"/>
+    </pattern>
+    <clipPath id="clip"><rect x="0" y="0" width="1200" height="220" rx="24"/></clipPath>
+  </defs>
+  <g clip-path="url(#clip)">
+    <rect x="0" y="0" width="1200" height="220" fill="url(#bg)"/>
+    <rect x="0" y="0" width="1200" height="220" fill="url(#dots)"/>
+    <circle cx="150" cy="104" r="170" fill="url(#glow)"/>
+    <circle cx="1120" cy="10" r="180" fill="url(#glow)" opacity="0.55"/>
+    <circle cx="150" cy="104" r="66" fill="none" stroke="#10B981" stroke-width="2" opacity="0.5">
+      <animate attributeName="r" values="62;80;62" dur="3.2s" repeatCount="indefinite"/>
+      <animate attributeName="opacity" values="0.55;0.05;0.55" dur="3.2s" repeatCount="indefinite"/>
+    </circle>
+    <rect x="72" y="26" width="156" height="156" rx="40" fill="#0B1F16" stroke="#10B981" stroke-opacity="0.4" stroke-width="1.5"/>
+    <g transform="translate(72 26) scale(0.3047)">
+      <polygon points="156,326 156,416 242,330" fill="#10B981"/>
+      <rect x="104" y="143" width="304" height="195" rx="62" fill="#10B981"/>
+      <path d="M214 190 L160 244 L214 298" fill="none" stroke="#FFFFFF" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M298 190 L352 244 L298 298" fill="none" stroke="#FFFFFF" stroke-width="42" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M206 242 L243 279 L308 196" fill="none" stroke="#F5A524" stroke-width="44" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+    <g transform="translate(1108 166)">
+      <path d="M0 -30 L28 22 L-28 22 Z" fill="#F5A524" fill-opacity="0.16" stroke="#F5A524" stroke-opacity="0.8" stroke-width="2.5" stroke-linejoin="round">
+        <animate attributeName="opacity" values="1;0.55;1" dur="2.4s" repeatCount="indefinite"/>
+      </path>
+      <rect x="-3" y="-12" width="6" height="18" rx="3" fill="#F5A524"/>
+      <circle cy="14" r="3.5" fill="#F5A524"/>
+    </g>
+    <text x="268" y="112" font-family="Fraunces, Georgia, 'Times New Roman', serif" font-size="72" font-weight="600" letter-spacing="-1" fill="#F4F7F5">Niuna<tspan fill="#10B981">.</tspan></text>
+    <text x="272" y="152" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="21" font-weight="500" fill="#9DB8AB">RexiO Niuna &#8212; AI code review for pull requests</text>
+    <g>
+      <rect x="925" y="76" width="221" height="52" rx="26" fill="#F5A524" fill-opacity="0.14" stroke="#F5A524" stroke-opacity="0.65" stroke-width="1.5"/>
+      <circle cx="961" cy="102" r="7" fill="#F5A524">
+        <animate attributeName="opacity" values="1;0.25;1" dur="1.6s" repeatCount="indefinite"/>
+      </circle>
+      <text x="981" y="110" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="19" font-weight="700" letter-spacing="2.5" fill="#FFD08A">ATTENTION</text>
+    </g>
+    <rect x="0" y="212" width="1200" height="8" fill="#F5A524"/>
+    <rect x="0" y="0" width="1200" height="220" fill="url(#sheen)"/>
+  </g>
+  <rect x="0.75" y="0.75" width="1198.5" height="218.5" rx="24" fill="none" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="1.5"/>
+</svg>

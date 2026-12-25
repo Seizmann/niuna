@@ -35,6 +35,10 @@
 - **Summary + inline comments** — one summary comment plus inline comments
   with severity levels (Critical, Warning, Suggestion), at most 10 inline
   comments per review so the thread stays readable.
+- **Animated status comment** — the summary comment appears immediately
+  with an animated "review in progress" banner and is edited in place
+  through every step (reviewed, fixing, fixed), so you always see what
+  Niuna is doing — auto-fix in particular is never silent.
 - **Comment-only by default** — Niuna never requests changes and never
   opens pull requests on its own. Three per-repository autonomy toggles,
   all default off and individually enabled in the dashboard, can opt a
@@ -83,11 +87,14 @@ the plan limit.
 
 1. **Install** the RexiO Niuna GitHub App on your account or organization
    and choose repositories: [github.com/apps/rexio-niuna](https://github.com/apps/rexio-niuna).
-2. **Open a pull request.** Niuna reviews it automatically and posts a
-   summary comment plus inline comments with severity levels. A neutral
+2. **Open a pull request.** Niuna immediately posts its animated status
+   comment ("review in progress"), then edits that same comment into the
+   review summary, plus inline comments with severity levels. A neutral
    check run reports progress without ever blocking the merge.
 3. **Push fixes.** Only what changed since the last review is re-reviewed,
-   and the summary comment is updated in place.
+   and the status comment flips back to "reviewing" and updates in place.
+   If auto-fix is enabled, the comment shows "fix in progress" before any
+   fix commit lands, then the commit link and attempt count.
 4. **Ask for more** with `@rexio-niuna review`, `explain`, `summary`, or
    `fix` whenever you need it.
 5. **Optionally widen the boundaries.** In the dashboard, enable auto-fix,

@@ -293,7 +293,18 @@ func (e *Engine) claimCommandUsage(ctx context.Context, rctx Context, payload jo
 	if limitErr, ok := AsLimitReached(err); ok {
 		// Exhausted limit: post the once-per-cycle upgrade comment
 		// and complete the job without counting usage. A posting
-		// failure is returned so the job retries the comment.
+		// failure is returned so the job retries the comment. An
+		// earlier trigger's in-progress banner is flipped first so
+		// it does not sit on "reviewing" forever.
+		if (rctx.StatusState == StatusReviewing ||
+			rctx.StatusState == StatusFixing) &&
+			shaPattern.MatchString(payload.HeadSHA) {
+			e.postFailedStatus(ctx, rctx, payload.GitHubInstallationID,
+				repoOrPayload(rctx, payload),
+				githubapp.PullRequest{
+					Number: payload.PRNumber, HeadSHA: payload.HeadSHA,
+				}, limitDetail(rctx.Language))
+		}
 		if postErr := e.postUsageLimitComment(ctx, rctx, payload, limitErr); postErr != nil {
 			return UsageClaim{}, postErr
 		}
@@ -504,10 +515,22 @@ func (e *Engine) runDescribeCommand(ctx context.Context, payload jobPayload, rct
 		return nil
 	}
 
+	// Animated status: flip this command's marker comment to its
+	// in-progress banner before diff/model work; the final output
+	// edits the same comment. Best-effort — the command never waits
+	// on the progress post, and the body carries no delivery marker
+	// so recovery can never mistake it for final output.
+	if _, err := e.upsertCommandComment(ctx, installationID, repo,
+		payload.PRNumber, payload.Command, "",
+		RenderCommandProgressComment(payload.Command, rctx.Language, pr.HeadSHA, rctx.Plan)); err != nil {
+		log.Warn("post command progress failed; command continues", "error", err)
+	}
+
 	files, err := e.GitHub.ListPullRequestFiles(ctx, installationID, repo, payload.PRNumber)
 	if err != nil {
 		if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
 			log.Warn("command skipped: diff not accessible", "error", err)
+			e.postCommandFailed(ctx, payload, rctx, pr)
 			e.releaseCommandClaim(ctx, payload.DeliveryID, claimToken)
 			return nil
 		}
@@ -537,8 +560,11 @@ func (e *Engine) runDescribeCommand(ctx context.Context, payload jobPayload, rct
 			`That was not valid JSON in the required shape. Respond again with ONLY the JSON object: {"body": "...", "bullets": ["...", "..."]}`,
 			ParseCommandResult)
 		if err != nil {
-			// No error comment, no usage; the job retries with backoff
-			// (same failure behavior as reviews).
+			// No usage counted; the job retries with backoff. The
+			// progress comment flips to the failed banner so it does
+			// not sit on "in progress" forever (same failure
+			// behavior as reviews).
+			e.postCommandFailed(ctx, payload, rctx, pr)
 			return err
 		}
 	}
@@ -794,10 +820,11 @@ func RenderCommandComment(input CommandCommentInput) string {
 		b.WriteString(deliveryMarker(input.DeliveryID))
 		b.WriteString("\n")
 	}
+	b.WriteString(bannerHeader(StatusReviewed))
 	if input.Command == CommandSummary {
-		b.WriteString("## 🐾 RexiO Niuna summary\n\n")
+		b.WriteString("## RexiO Niuna summary\n\n")
 	} else {
-		b.WriteString("## 🐾 RexiO Niuna explanation\n\n")
+		b.WriteString("## RexiO Niuna explanation\n\n")
 	}
 	if input.ContextPath != "" {
 		fmt.Fprintf(&b, "_Context: `%s`", input.ContextPath)
@@ -819,6 +846,67 @@ func RenderCommandComment(input CommandCommentInput) string {
 	return b.String()
 }
 
+// RenderCommandProgressComment renders the in-progress state of a
+// summary/explain marker comment, posted before model work and edited
+// into the final output. No delivery marker: recovery must never
+// mistake progress for completed output.
+func RenderCommandProgressComment(command, language, headSHA, plan string) string {
+	bn := language == "bn"
+	var b strings.Builder
+	b.WriteString(commandMarker(command))
+	b.WriteString("\n")
+	b.WriteString(bannerHeader(StatusReviewing))
+	if command == CommandSummary {
+		b.WriteString("## RexiO Niuna summary\n\n")
+		if bn {
+			b.WriteString("Niuna এই PR-এর summary তৈরি করছে। শেষ হলে এই comment-এই দেওয়া হবে।\n")
+		} else {
+			b.WriteString("Niuna is summarizing this pull request. The summary will appear in this comment when it is ready.\n")
+		}
+	} else {
+		b.WriteString("## RexiO Niuna explanation\n\n")
+		if bn {
+			b.WriteString("Niuna এই পরিবর্তনটা ব্যাখ্যা করছে। শেষ হলে এই comment-এই দেওয়া হবে।\n")
+		} else {
+			b.WriteString("Niuna is explaining this change. The explanation will appear in this comment when it is ready.\n")
+		}
+	}
+	writeCommandFooter(&b, headSHA, plan, bn)
+	return b.String()
+}
+
+// postCommandFailed flips a summary/explain progress comment to the
+// failed banner, best-effort. No delivery marker, so a retry runs
+// the command again instead of finalizing usage for failed work.
+func (e *Engine) postCommandFailed(ctx context.Context, payload jobPayload, rctx Context, pr githubapp.PullRequest) {
+	bn := rctx.Language == "bn"
+	var b strings.Builder
+	b.WriteString(commandMarker(payload.Command))
+	b.WriteString("\n")
+	b.WriteString(bannerHeader(StatusFailed))
+	if payload.Command == CommandSummary {
+		b.WriteString("## RexiO Niuna summary\n\n")
+	} else {
+		b.WriteString("## RexiO Niuna explanation\n\n")
+	}
+	if bn {
+		b.WriteString("Niuna এই কাজটা শেষ করতে পারেনি।\n\n")
+	} else {
+		b.WriteString("Niuna could not finish this work.\n\n")
+	}
+	b.WriteString(retryDetail(rctx.Language))
+	b.WriteString("\n")
+	writeCommandFooter(&b, pr.HeadSHA, rctx.Plan, bn)
+	repo := rctx.RepoFullName
+	if repo == "" {
+		repo = payload.RepositoryFullName
+	}
+	if _, err := e.upsertCommandComment(ctx, payload.GitHubInstallationID, repo,
+		payload.PRNumber, payload.Command, "", b.String()); err != nil {
+		e.logger().Warn("post command failed status failed", "error", err)
+	}
+}
+
 // RenderHelpComment renders the unknown-command help reply.
 func RenderHelpComment(language, headSHA, plan, deliveryID string) string {
 	bn := language == "bn"
@@ -829,7 +917,8 @@ func RenderHelpComment(language, headSHA, plan, deliveryID string) string {
 		b.WriteString(deliveryMarker(deliveryID))
 		b.WriteString("\n")
 	}
-	b.WriteString("## 🐾 RexiO Niuna\n\n")
+	b.WriteString(bannerHeader(BannerHeader))
+	b.WriteString("## RexiO Niuna\n\n")
 	if bn {
 		b.WriteString("আমি এই command-গুলো বুঝি:\n\n" +
 			"- `@rexio-niuna review` — নতুন করে full review\n" +
@@ -858,7 +947,8 @@ func RenderCommandStatusComment(language, command string, pr githubapp.PullReque
 		b.WriteString(deliveryMarker(deliveryID))
 		b.WriteString("\n")
 	}
-	b.WriteString("## 🐾 RexiO Niuna\n\n")
+	b.WriteString(bannerHeader(BannerHeader))
+	b.WriteString("## RexiO Niuna\n\n")
 	switch {
 	case pr.State != "open" && bn:
 		b.WriteString("এই PR বন্ধ, তাই command-টা চালানো হয়নি। PR আবার খুললে আবার চেষ্টা করা যাবে।\n")

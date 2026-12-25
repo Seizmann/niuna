@@ -34,15 +34,14 @@ func RenderSummary(input SummaryInput) string {
 	critical, warning, suggestion := SeverityCounts(input.Result.Findings)
 
 	var b strings.Builder
+	b.WriteString(statusMarker)
+	b.WriteString("\n")
 	if input.DeliveryID != "" {
 		b.WriteString(reviewDeliveryMarker(input.DeliveryID, input.HeadSHA))
 		b.WriteString("\n")
 	}
-	if bn {
-		b.WriteString("## 🐾 RexiO Niuna review\n\n")
-	} else {
-		b.WriteString("## 🐾 RexiO Niuna review\n\n")
-	}
+	b.WriteString(bannerHeader(StatusReviewed))
+	b.WriteString("## RexiO Niuna review\n\n")
 	if input.Result.Summary != "" {
 		b.WriteString(input.Result.Summary)
 		b.WriteString("\n\n")
