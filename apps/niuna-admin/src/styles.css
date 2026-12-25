@@ -433,12 +433,6 @@ h3 {
   color: var(--emerald-bright);
 }
 
-.nav-hint {
-  font-size: 10.5px;
-  color: #4d6357;
-  letter-spacing: 0.08em;
-}
-
 .shell-collapsed .nav-item {
   justify-content: center;
   padding: 11px 0;
@@ -480,7 +474,13 @@ h3 {
   font-family: "Geist Mono Variable", "Geist Mono", monospace;
   font-size: 11px;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: #8fa89a;
+}
+
+.owner-card .icon-btn {
+  flex: none;
 }
 
 .owner-dot {
