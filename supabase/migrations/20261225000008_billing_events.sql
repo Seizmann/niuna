@@ -29,3 +29,9 @@ create index billing_events_installation_idx
 
 -- Backend-only access, like every other table (migration 000003).
 alter table public.billing_events enable row level security;
+
+-- Provider-side last-modified timestamp of the subscription, used
+-- to reject out-of-order webhook deliveries that would restore
+-- stale plan state (Polar does not guarantee delivery order).
+alter table public.subscriptions
+  add column provider_updated_at timestamptz;

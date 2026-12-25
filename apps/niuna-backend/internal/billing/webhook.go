@@ -19,14 +19,17 @@ import (
 // payload the sync needs. Customer PII fields are deliberately not
 // decoded.
 type SubscriptionEvent struct {
-	EventID              string
-	Type                 string
-	SubscriptionID       string
-	CustomerID           string
-	Status               string
-	CurrentPeriodStart   *time.Time
-	CurrentPeriodEnd     *time.Time
-	CancelAtPeriodEnd    bool
+	EventID            string
+	Type               string
+	SubscriptionID     string
+	CustomerID         string
+	Status             string
+	CurrentPeriodStart *time.Time
+	CurrentPeriodEnd   *time.Time
+	CancelAtPeriodEnd  bool
+	// ModifiedAt is the provider-side last-modified time of the
+	// subscription, used to reject out-of-order deliveries.
+	ModifiedAt           *time.Time
 	GitHubInstallationID int64 // from checkout metadata, 0 if absent
 	InstallationID       string
 }
@@ -99,6 +102,7 @@ type polarPayload struct {
 		CurrentPeriodStart *time.Time        `json:"current_period_start"`
 		CurrentPeriodEnd   *time.Time        `json:"current_period_end"`
 		CancelAtPeriodEnd  bool              `json:"cancel_at_period_end"`
+		ModifiedAt         *time.Time        `json:"modified_at"`
 		Metadata           map[string]string `json:"metadata"`
 		Customer           *struct {
 			ID         string `json:"id"`
@@ -168,6 +172,7 @@ func NewWebhookHandler(secret string, store Store, logger *slog.Logger) http.Han
 			CurrentPeriodStart: payload.Data.CurrentPeriodStart,
 			CurrentPeriodEnd:   payload.Data.CurrentPeriodEnd,
 			CancelAtPeriodEnd:  payload.Data.CancelAtPeriodEnd,
+			ModifiedAt:         payload.Data.ModifiedAt,
 			InstallationID:     payload.Data.Metadata["installation_id"],
 		}
 		if strings.HasPrefix(payload.Type, "order.") {

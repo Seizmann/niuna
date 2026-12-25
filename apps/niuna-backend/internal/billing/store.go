@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -114,15 +115,22 @@ func (s *DBStore) ApplyEvent(ctx context.Context, ev SubscriptionEvent) (ApplyRe
 		}
 
 		var existingID string
+		var existingUpdatedAt *time.Time
 		err = tx.QueryRow(ctx, `
-			select id from public.subscriptions
+			select id, provider_updated_at from public.subscriptions
 			where provider = 'polar' and provider_subscription_id = $1`,
-			ev.SubscriptionID).Scan(&existingID)
+			ev.SubscriptionID).Scan(&existingID, &existingUpdatedAt)
 		subKnown := err == nil
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return "", fmt.Errorf("load subscription: %w", err)
 		}
 
+		if subKnown && ev.ModifiedAt != nil && existingUpdatedAt != nil &&
+			ev.ModifiedAt.Before(*existingUpdatedAt) {
+			// Out-of-order delivery: a newer subscription state is
+			// already applied; never restore stale plan state.
+			return ResultIgnored, tx.Commit(ctx)
+		}
 		if effect == effectFree && !subKnown {
 			// Never downgrade without our own subscription row:
 			// protects manually-granted paid plans.
@@ -139,9 +147,9 @@ func (s *DBStore) ApplyEvent(ctx context.Context, ev SubscriptionEvent) (ApplyRe
 					(installation_id, provider, provider_customer_id,
 					 provider_subscription_id, plan, status,
 					 current_period_start, current_period_end,
-					 cancel_at_period_end, cancelled_at)
+					 cancel_at_period_end, cancelled_at, provider_updated_at)
 				values ($1, 'polar', nullif($2, ''), $3, $4, $5, $6, $7, $8,
-				        case when $5 = 'cancelled' then now() end)
+				        case when $5 = 'cancelled' then now() end, $9)
 				on conflict (provider, provider_subscription_id)
 					where provider_subscription_id is not null
 				do update set
@@ -159,10 +167,13 @@ func (s *DBStore) ApplyEvent(ctx context.Context, ev SubscriptionEvent) (ApplyRe
 					cancel_at_period_end = excluded.cancel_at_period_end,
 					cancelled_at = coalesce(
 						excluded.cancelled_at,
-						public.subscriptions.cancelled_at)`,
+						public.subscriptions.cancelled_at),
+					provider_updated_at = coalesce(
+						excluded.provider_updated_at,
+						public.subscriptions.provider_updated_at)`,
 				installationID, ev.CustomerID, ev.SubscriptionID, plan,
 				subStatus, ev.CurrentPeriodStart, ev.CurrentPeriodEnd,
-				ev.CancelAtPeriodEnd)
+				ev.CancelAtPeriodEnd, ev.ModifiedAt)
 			if err != nil {
 				return "", fmt.Errorf("upsert subscription: %w", err)
 			}
