@@ -3,6 +3,7 @@ import Link from "next/link";
 
 import { SiteFooter, SiteNav } from "@/components/site-chrome";
 import { Hero } from "@/components/hero";
+import { DemoVideo } from "@/components/demo-video";
 import { PrimaryCta } from "@/components/primary-cta";
 import {
   ArrowIcon,
@@ -73,19 +74,7 @@ export default function HomePage() {
           </Reveal>
           <Reveal>
             <figure className="demo-video-frame">
-              <video
-                className="demo-video"
-                controls
-                preload="metadata"
-                poster="/niuna-demo-en-poster.jpg"
-                width={1920}
-                height={1080}
-                aria-label="Niuna product demo: an autonomous GitHub agent reviews, fixes, approves and merges a pull request within owner-defined boundaries"
-              >
-                <source src="/niuna-demo-en.mp4" type="video/mp4" />
-                Your browser does not support embedded video.{" "}
-                <a href="/niuna-demo-en.mp4">Download the Niuna demo video</a>.
-              </video>
+              <DemoVideo />
               <figcaption>
                 Captions are burned in.{" "}
                 <details className="demo-transcript">

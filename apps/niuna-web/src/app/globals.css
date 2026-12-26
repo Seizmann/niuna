@@ -95,6 +95,11 @@ button{font:inherit;cursor:pointer}
 .demo-video-section{padding-bottom:0}
 .demo-video-frame{max-width:1040px;margin:0 auto}
 .demo-video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:var(--ink);border:1px solid var(--line);border-radius:16px;box-shadow:0 24px 64px rgba(6,16,12,.16)}
+.demo-player{position:relative;cursor:pointer}
+.demo-player-btn{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);width:84px;height:84px;border-radius:50%;border:1px solid rgba(255,255,255,.35);background:rgba(6,16,12,.55);backdrop-filter:blur(8px);color:#fff;font-size:30px;display:grid;place-items:center;cursor:pointer;transition:opacity .35s,transform .35s,background .2s;z-index:2}
+.demo-player-btn:hover{background:var(--accent,#10b981);color:#06100c;transform:translate(-50%,-50%) scale(1.06)}
+.demo-player.playing .demo-player-btn{opacity:0;pointer-events:none;transform:translate(-50%,-50%) scale(.85)}
+.demo-player.playing:hover .demo-player-btn,.demo-player.playing:focus-within .demo-player-btn{opacity:1;pointer-events:auto;transform:translate(-50%,-50%)}
 .demo-video-frame figcaption{color:var(--muted);font-size:14px;text-align:center;margin-top:16px;line-height:1.6}
 .demo-transcript{margin-top:8px}
 .demo-transcript summary{cursor:pointer;color:#0a8a5f;font-weight:500}
