@@ -249,7 +249,7 @@ func TestIntegrationTrialClaimGrantRow(t *testing.T) {
 	var grantEnds *time.Time
 	if err := pool.QueryRow(ctx, `
 		select (select count(*) from public.pro_grants
-		        where installation_id = $1 and source = 'trial'
+		        where installation_id = $1 and grant_source = 'trial'
 		          and starts_at = $2 and ends_at = $3),
 		       (select grant_ends_at from public.installations
 		        where id = $1)`,

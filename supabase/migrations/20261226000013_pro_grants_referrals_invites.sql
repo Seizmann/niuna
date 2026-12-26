@@ -42,8 +42,8 @@ create table if not exists public.pro_grants (
   id              uuid primary key default gen_random_uuid(),
   installation_id uuid not null
                   references public.installations (id) on delete cascade,
-  source          text not null
-                  check (source in ('trial', 'referral', 'admin_gift',
+  grant_source text not null
+                  check (grant_source in ('trial', 'referral', 'admin_gift',
                                     'creator_invite')),
   starts_at       timestamptz not null,
   ends_at         timestamptz not null,
@@ -63,7 +63,7 @@ create table if not exists public.pro_grants (
 
 comment on table public.pro_grants is
   'Non-billing Pro entitlement ledger: star trial, referral rewards, admin gifts, creator invites. Effective plan is paid while a non-revoked grant covers now() (via installations.grant_ends_at).';
-comment on column public.pro_grants.source is
+comment on column public.pro_grants.grant_source is
   'trial | referral | admin_gift | creator_invite.';
 comment on column public.pro_grants.created_by is
   'Admin who created the grant (admin_gift / creator_invite); null for trial and referral rewards.';
@@ -74,8 +74,8 @@ comment on column public.pro_grants.metadata is
 create index if not exists pro_grants_installation_idx
   on public.pro_grants (installation_id, ends_at desc)
   where revoked_at is null;
-create index if not exists pro_grants_source_created_idx
-  on public.pro_grants (source, created_at desc);
+create index if not exists pro_grants_grant_source_created_idx
+  on public.pro_grants (grant_source, created_at desc);
 
 -- ---------------------------------------------------------------------------
 -- creator_invites — single-use invite codes. Created before users
@@ -180,7 +180,7 @@ create index if not exists installations_grant_ends_idx
 -- re-applying this migration never duplicates the row.
 -- ---------------------------------------------------------------------------
 insert into public.pro_grants
-  (installation_id, source, starts_at, ends_at, reason, metadata)
+  (installation_id, grant_source, starts_at, ends_at, reason, metadata)
 select i.id, 'trial', i.trial_claimed_at, i.trial_ends_at,
        'Star trial (backfilled)',
        jsonb_build_object('backfilled', true)
@@ -188,7 +188,7 @@ from public.installations i
 where i.trial_claimed_at is not null
   and not exists (
     select 1 from public.pro_grants g
-    where g.installation_id = i.id and g.source = 'trial');
+    where g.installation_id = i.id and g.grant_source = 'trial');
 
 update public.installations i
 set grant_ends_at = (

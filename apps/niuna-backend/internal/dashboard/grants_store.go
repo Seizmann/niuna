@@ -277,7 +277,7 @@ func (s *AdminDBStore) RevokeInstallationGift(ctx context.Context,
 		    metadata = metadata ||
 		      jsonb_build_object('revoke_reason', $3::text)
 		where installation_id = $1
-		  and source = 'admin_gift'
+		  and grant_source = 'admin_gift'
 		  and revoked_at is null
 		  and ends_at > $2`, id, now, reason)
 	if err != nil {

@@ -127,7 +127,7 @@ func seedRewardGrant(t *testing.T, pool *db.Pool, referrer seeded,
 	var grantID string
 	if err := pool.QueryRow(ctx, `
 		insert into public.pro_grants
-		  (installation_id, source, starts_at, ends_at, created_at)
+		  (installation_id, grant_source, starts_at, ends_at, created_at)
 		values ($1, 'referral', $2::timestamptz, $2::timestamptz + make_interval(days => $3), $2::timestamptz)
 		returning id`,
 		referrer.installationID, createdAt, days).Scan(&grantID); err != nil {
@@ -206,7 +206,7 @@ func TestIntegrationReferralMilestone(t *testing.T) {
 	var grantCount int
 	if err := pool.QueryRow(ctx, `
 		select count(*) from public.pro_grants
-		where installation_id = $1 and source = 'referral'`,
+		where installation_id = $1 and grant_source = 'referral'`,
 		referrer.installationID).Scan(&grantCount); err != nil {
 		t.Fatalf("count reward grants: %v", err)
 	}
@@ -401,7 +401,7 @@ func TestIntegrationInviteRedemption(t *testing.T) {
 	var grantCount int
 	if err := pool.QueryRow(ctx, `
 		select count(*) from public.pro_grants
-		where installation_id = $1 and source = 'creator_invite'`,
+		where installation_id = $1 and grant_source = 'creator_invite'`,
 		user.installationID).Scan(&grantCount); err != nil {
 		t.Fatalf("count invite grants: %v", err)
 	}

@@ -28,7 +28,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Grant sources (pro_grants.source check constraint).
+// Grant sources (pro_grants.grant_source check constraint).
 const (
 	SourceTrial         = "trial"
 	SourceReferral      = "referral"
@@ -122,10 +122,10 @@ func CreateTx(ctx context.Context, tx pgx.Tx, in CreateInput) (Grant, error) {
 	var grant Grant
 	err = tx.QueryRow(ctx, `
 		insert into public.pro_grants
-		  (installation_id, source, starts_at, ends_at, reason,
+		  (installation_id, grant_source, starts_at, ends_at, reason,
 		   created_by, metadata, created_at)
 		values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8)
-		returning id, installation_id, source, starts_at, ends_at,
+		returning id, installation_id, grant_source, starts_at, ends_at,
 		          revoked_at, reason, created_by, created_at`,
 		in.InstallationID, in.Source, starts, ends, reason,
 		in.CreatedBy, string(encoded), now).Scan(
@@ -236,7 +236,7 @@ func ReferralRewardDaysThisMonth(ctx context.Context, q Querier,
 		  extract(epoch from (g.ends_at - g.starts_at)) / 86400)), 0)::int
 		from public.referrals r
 		join public.pro_grants g on g.id = r.reward_grant_id
-		where r.referrer_user_id = $1 and g.source = 'referral'
+		where r.referrer_user_id = $1 and g.grant_source = 'referral'
 		  and g.created_at >= $2 and g.created_at < $3`,
 		referrerUserID, start, end).Scan(&days)
 	if err != nil {

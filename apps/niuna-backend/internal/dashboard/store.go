@@ -297,7 +297,7 @@ func (s *DBStore) ClaimTrial(ctx context.Context, installationID string) (
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into public.pro_grants
-		  (installation_id, source, starts_at, ends_at, reason)
+		  (installation_id, grant_source, starts_at, ends_at, reason)
 		values ($1, 'trial', $2, $3, 'Star trial')`,
 		installationID, claimedAt, endsAt); err != nil {
 		return time.Time{}, time.Time{}, false,
