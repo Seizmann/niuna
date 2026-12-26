@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 220" width="1200" height="220" role="img" aria-labelledby="title desc">
-  <title id="title">Niuna.  Security Policy</title>
+  <title id="title">Niuna. &#8212; Security Policy</title>
   <desc id="desc">Animated security banner: shield pulse, private reporting channel, Niuna wordmark.</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
@@ -54,7 +54,7 @@
     </g>
 
     <text x="268" y="100" font-family="Fraunces, Georgia, 'Times New Roman', serif" font-size="64" font-weight="600" letter-spacing="-1" fill="#F4F7F5">Security<tspan fill="#10B981">.</tspan></text>
-    <text x="272" y="142" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="500" fill="#9DB8AB">Private disclosure for RexiO Niuna  report safely, never publicly</text>
+    <text x="272" y="142" font-family="-apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="20" font-weight="500" fill="#9DB8AB">Private disclosure for RexiO Niuna &#8212; report safely, never publicly</text>
 
     <g>
       <rect x="880" y="76" width="266" height="52" rx="26" fill="#10B981" fill-opacity="0.14" stroke="#10B981" stroke-opacity="0.65" stroke-width="1.5"/>

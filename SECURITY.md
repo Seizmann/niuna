@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/security-banner.svg" alt="Niuna Security — private vulnerability disclosure for RexiO Niuna" width="100%">
+  <img src="assets/security-banner.svg" alt="Niuna Security - private vulnerability disclosure for RexiO Niuna" width="100%">
 </p>
 
 <p align="center">
