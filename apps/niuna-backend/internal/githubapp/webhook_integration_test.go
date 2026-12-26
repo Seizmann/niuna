@@ -317,6 +317,8 @@ func TestIntegrationRepositoryActivationPromotion(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(),
+			`delete from public.user_installations where user_id = $1`, gateUserID)
+		_, _ = pool.Exec(context.Background(),
 			`delete from public.users where id = $1`, gateUserID)
 	})
 	if _, err := pool.Exec(ctx, `
