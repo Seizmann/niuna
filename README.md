@@ -3,32 +3,29 @@
 </p>
 
 <p align="center">
-  <strong>An autonomous GitHub agent for pull requests.</strong><br>
-  Niuna reviews every pull request automatically and posts a summary plus
-  inline comments with severity levels. It only comments by default;
-  per-repository opt-in toggles can let it fix, approve, or merge within
-  boundaries the owner sets.
+  <strong>The open-source PR agent that merges the boring pull requests —<br>
+  inside rules you set.</strong>
+</p>
+
+<p align="center">
+  For solo developers and small teams drowning in small PRs: Niuna reviews
+  every pull request with severity-ranked findings, re-checks your fixes on
+  the next push, and — only where you opt in, per repository — fixes,
+  approves, and merges. Comment-only by default. Flat $9/month Pro, not
+  per seat.
+</p>
+
+<p align="center">
+  <strong><a href="https://github.com/apps/rexio-niuna">Install on GitHub — free</a></strong>
+  · <a href="https://niuna.rexio.pro">Website &amp; demo</a>
+  · <a href="https://niuna.rexio.pro/docs">Docs</a>
+  · Star this repo, get <strong>7 days of Pro free</strong> (no card)
 </p>
 
 <p align="center">
   <a href="https://github.com/Seizmann/niuna/actions/workflows/ci.yml"><img src="https://github.com/Seizmann/niuna/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-  <a href="https://github.com/Seizmann/niuna/actions/workflows/backend.yml"><img src="https://github.com/Seizmann/niuna/actions/workflows/backend.yml/badge.svg" alt="Backend"></a>
-  <a href="https://github.com/Seizmann/niuna/actions/workflows/security.yml"><img src="https://github.com/Seizmann/niuna/actions/workflows/security.yml/badge.svg" alt="Security"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-blue.svg" alt="License: AGPL-3.0"></a>
   <a href="https://www.producthunt.com/products/rexio-niuna"><img src="https://img.shields.io/badge/Product%20Hunt-launching%20Dec%2026%2C%202026-FF6154.svg" alt="Launching on Product Hunt on December 26, 2026"></a>
-</p>
-
-<p align="center">
-  <a href="https://www.producthunt.com/products/rexio-niuna">
-    <img src="assets/product-hunt-launch.svg" alt="RexiO Niuna — launching on Product Hunt on December 26, 2026. AI code review that fixes, approves and merges PRs. Support the launch with an upvote." width="100%">
-  </a>
-</p>
-
-<p align="center">
-  🚀 <strong>RexiO Niuna launches on
-  <a href="https://www.producthunt.com/products/rexio-niuna">Product Hunt</a> on December 26, 2026</strong> —
-  <em>AI code review that fixes, approves and merges PRs.</em><br>
-  Follow the launch page and support us with an upvote on launch day.
 </p>
 
 <p align="center">
@@ -37,14 +34,38 @@
   </a>
 </p>
 
-> [!NOTE]
-> **Status: launched.** RexiO Niuna is live and publicly installable:
-> website and dashboard at [niuna.rexio.pro](https://niuna.rexio.pro),
-> GitHub App at
-> [github.com/apps/rexio-niuna](https://github.com/apps/rexio-niuna),
-> open source under AGPL-3.0. The full specification lives in
-> [`REQUIREMENT.md`](REQUIREMENT.md), with the decision log behind it
-> in [`DISCUSSION.md`](DISCUSSION.md).
+- **Comment-only by default.** Auto-fix, auto-approve, and auto-merge are
+  separate per-repository toggles, all off until you turn them on.
+- **Bounded autonomy.** Approve/merge only with no Critical or Warning
+  findings; merge also needs passing CI and an approval. Branch protection
+  is never bypassed.
+- **Your code is never stored.** Metadata only — see [Privacy](#-privacy).
+- **Free to start:** 2 repositories, 50 reviews/month, no card. Pro is a
+  flat $9/month per installation for unlimited repositories and 500
+  reviews — see [Plans](#-plans).
+
+🚀 Launching on [Product Hunt](https://www.producthunt.com/products/rexio-niuna)
+on December 26, 2026 — an upvote on launch day helps a solo-built,
+open-source tool get seen.
+
+## ⚖️ How Niuna compares
+
+Most AI reviewers stop at comments and meter every review. Niuna is open
+source, flat-priced, and can carry a clean PR all the way to merge —
+inside boundaries you set.
+
+| | Pricing | Free entry | Fix / approve / merge |
+| --- | --- | --- | --- |
+| **RexiO Niuna** (AGPL-3.0, hosted) | Flat **$9/month per installation**, 500 reviews, unlimited repos | 2 repos, 50 reviews/month, no card | Opt-in per repo, all toggles default off |
+| [CodeRabbit](https://docs.coderabbit.ai/management/plans) | Usage-based: Essentials from **$1/review** (25-file blocks, $5 cap), Advanced from $3 ($10 cap) | PR summaries; free for open source | Review + paid agent add-ons |
+| [Greptile](https://www.greptile.com/pricing) | **$1/credit** — Base review 1 credit, Plus 3, Apex 10 | 100 free credits (2 weeks); free for qualified OSS | Auto Approval listed; review-focused |
+| [Qodo](https://www.qodo.ai/pricing/) | From **$30/month** (~19 reviews, ~$1.55 average) | 14-day trial; no permanent free tier | Review platform |
+| [PR-Agent](https://github.com/The-PR-Agent/pr-agent) (MIT, self-hosted) | Free software; you run it and bring your own model key | — | Review commands; no hosted plan |
+
+Competitor pricing checked against each vendor's official pricing page on
+December 26, 2026; plans change, so follow the links for current rates.
+Niuna's full specification lives in [`REQUIREMENT.md`](REQUIREMENT.md),
+with the decision log in [`DISCUSSION.md`](DISCUSSION.md).
 
 ## ✨ What Niuna does
 
@@ -139,6 +160,9 @@ the plan limit.
   toggles), once per installation. Unstarring afterwards does not
   revoke it, and trial usage never counts against the free
   allowance after it ends.
+- **Referrals earn Pro days.** Share your referral link from the
+  dashboard billing page: when a referred installation completes 20
+  reviews, you earn 3 Pro reward days, up to 30 reward days a month.
 - The same limits apply to public and private repositories.
 - Billing is flat per account/installation — not per seat, not per repo.
 - The monthly cycle runs from the install date (free) or billing date
