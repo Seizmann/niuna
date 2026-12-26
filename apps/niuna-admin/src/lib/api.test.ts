@@ -3,20 +3,29 @@ import { describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   activeTrialsCount,
+  canRevokeInvite,
+  createInvite,
   fetchAdminOverview,
   fetchInstallations,
+  fetchInvites,
   fetchUsers,
   formatMoney,
+  giftInstallation,
+  grantBadge,
   humanizeAction,
+  inviteStatus,
   list,
   money,
   num,
   polarFeeCents,
   reviewLimit,
+  revokeInstallationGift,
+  revokeInvite,
   setInstallationBlocked,
   signInUrl,
   str,
   trialBadge,
+  type Invite,
 } from "./api";
 import { routeFromHash } from "./route";
 
@@ -164,6 +173,7 @@ describe("routeFromHash", () => {
   it("maps hashes to routes with an overview fallback", () => {
     expect(routeFromHash("#/installations")).toBe("installations");
     expect(routeFromHash("#/models")).toBe("models");
+    expect(routeFromHash("#/invites")).toBe("invites");
     expect(routeFromHash("")).toBe("overview");
     expect(routeFromHash("#/nope")).toBe("overview");
   });
@@ -205,5 +215,114 @@ describe("star trial helpers", () => {
     expect(activeTrialsCount({}, { active_trials: 3 })).toBe(3);
     expect(activeTrialsCount({})).toBeUndefined();
     expect(activeTrialsCount({}, null)).toBeUndefined();
+  });
+});
+
+describe("pro gifts", () => {
+  it("posts gift days and reason with the CSRF header", async () => {
+    const fetchMock = stubFetch(Response.json({ installation: { id: "inst-1" } }));
+    await giftInstallation("inst-1", 30, "Launch-week thank-you");
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("/api/v1/admin/installations/inst-1/gift");
+    expect(init.method).toBe("POST");
+    expect(new Headers(init.headers).get("X-Niuna-Request")).toBe("1");
+    expect(JSON.parse(init.body as string)).toEqual({
+      days: 30,
+      reason: "Launch-week thank-you",
+    });
+  });
+
+  it("posts the revoke reason to gift/revoke", async () => {
+    const fetchMock = stubFetch(Response.json({ installation: { id: "inst-1" } }));
+    await revokeInstallationGift("inst-1", "Wrong installation");
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("/api/v1/admin/installations/inst-1/gift/revoke");
+    expect(JSON.parse(init.body as string)).toEqual({ reason: "Wrong installation" });
+  });
+
+  it("badges an active gift from grant_ends_at or a nested grant", () => {
+    const now = new Date("2026-12-26T12:00:00Z");
+    expect(grantBadge({ grant_ends_at: "2027-01-07T12:00:00Z" }, now)).toBe(
+      "Gift · 12d left",
+    );
+    expect(
+      grantBadge({ grant: { active: true, ends_at: null, days_left: 30 } }, now),
+    ).toBe("Gift · 30d left");
+    expect(grantBadge({}, now)).toBeUndefined();
+    expect(grantBadge({ grant_ends_at: "2026-12-01T12:00:00Z" }, now)).toBeUndefined();
+    expect(
+      grantBadge({ grant: { active: false, ends_at: "2027-01-07T12:00:00Z" } }, now),
+    ).toBeUndefined();
+  });
+});
+
+describe("invites", () => {
+  const base: Invite = {
+    id: "inv-1",
+    label: "Meetup speaker",
+    expires_at: "2027-01-25T12:00:00Z",
+    redeemed_at: null,
+    redeemed_by_login: null,
+    revoked_at: null,
+    created_at: "2026-12-26T12:00:00Z",
+    status: "active",
+  };
+  const now = new Date("2026-12-26T12:00:00Z");
+
+  it("lists, creates and revokes invites on the admin endpoints", async () => {
+    const fetchMock = stubFetch(Response.json({ invites: [base] }));
+    const listed = await fetchInvites();
+    expect(listed.invites[0]?.label).toBe("Meetup speaker");
+
+    stubFetch(
+      Response.json({
+        id: "inv-2",
+        label: "Meetup speaker",
+        code: "code-2",
+        link: "https://niuna.rexio.pro/invite/code-2",
+        expires_at: "2027-01-25T12:00:00Z",
+      }),
+    );
+    const created = await createInvite("Meetup speaker", 30);
+    expect(created.link).toContain("/invite/code-2");
+
+    const revokeMock = stubFetch(Response.json({ status: "revoked" }));
+    await revokeInvite("inv-1");
+    const [revokeUrl, revokeInit] = revokeMock.mock.calls[0] as unknown as [
+      string,
+      RequestInit,
+    ];
+    expect(revokeUrl).toContain("/api/v1/admin/invites/inv-1/revoke");
+    expect(new Headers(revokeInit.headers).get("X-Niuna-Request")).toBe("1");
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it("sends label and expires_in_days on create", async () => {
+    const fetchMock = stubFetch(
+      Response.json({ id: "inv-2", label: "L", code: "c", link: "l", expires_at: null }),
+    );
+    await createInvite("L", 7);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("/api/v1/admin/invites");
+    expect(JSON.parse(init.body as string)).toEqual({
+      label: "L",
+      expires_in_days: 7,
+    });
+  });
+
+  it("derives status and revokability from status and timestamps", () => {
+    expect(inviteStatus(base, now)).toBe("active");
+    expect(canRevokeInvite(base, now)).toBe(true);
+    expect(
+      inviteStatus({ ...base, status: "redeemed", redeemed_at: "2026-12-26T13:00:00Z" }, now),
+    ).toBe("redeemed");
+    expect(canRevokeInvite({ ...base, status: "redeemed" }, now)).toBe(false);
+    expect(inviteStatus({ ...base, status: "", revoked_at: "2026-12-26T13:00:00Z" }, now)).toBe(
+      "revoked",
+    );
+    // Reported active but past expiry reads as expired and cannot revoke.
+    const stale = { ...base, expires_at: "2026-12-20T12:00:00Z" };
+    expect(inviteStatus(stale, now)).toBe("expired");
+    expect(canRevokeInvite(stale, now)).toBe(false);
   });
 });

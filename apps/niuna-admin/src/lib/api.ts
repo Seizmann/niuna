@@ -308,6 +308,74 @@ export function fetchAdminBilling(): Promise<Json> {
 }
 
 // ---------------------------------------------------------------------
+// Pro gifts + invites
+// ---------------------------------------------------------------------
+
+/** Gift Pro days to an installation; reason is audit-logged. */
+export function giftInstallation(
+  id: string,
+  days: number,
+  reason: string,
+): Promise<Json> {
+  return request(
+    `/api/v1/admin/installations/${encodeURIComponent(id)}/gift`,
+    { method: "POST", body: JSON.stringify({ days, reason }) },
+  );
+}
+
+/** End an installation's active Pro gift early; reason is logged. */
+export function revokeInstallationGift(
+  id: string,
+  reason: string,
+): Promise<Json> {
+  return request(
+    `/api/v1/admin/installations/${encodeURIComponent(id)}/gift/revoke`,
+    { method: "POST", body: JSON.stringify({ reason }) },
+  );
+}
+
+export interface Invite {
+  id: string;
+  label: string;
+  expires_at: string | null;
+  redeemed_at: string | null;
+  redeemed_by_login: string | null;
+  revoked_at: string | null;
+  created_at: string;
+  status: string;
+}
+
+export interface CreatedInvite {
+  id: string;
+  label: string;
+  code: string;
+  link: string;
+  expires_at: string | null;
+}
+
+export function fetchInvites(): Promise<{ invites: Invite[] }> {
+  return request("/api/v1/admin/invites");
+}
+
+/** Create a one-time invite; the returned link is shown once. */
+export function createInvite(
+  label: string,
+  expiresInDays: number,
+): Promise<CreatedInvite> {
+  return request("/api/v1/admin/invites", {
+    method: "POST",
+    body: JSON.stringify({ label, expires_in_days: expiresInDays }),
+  });
+}
+
+export function revokeInvite(id: string): Promise<Json> {
+  return request(`/api/v1/admin/invites/${encodeURIComponent(id)}/revoke`, {
+    method: "POST",
+    body: "{}",
+  });
+}
+
+// ---------------------------------------------------------------------
 // Defensive field readers
 // ---------------------------------------------------------------------
 
@@ -394,6 +462,13 @@ const ACTION_LABELS: Record<string, string> = {
   llm_models_reordered: "LLM models reordered",
   totp_enrollment_started: "TOTP enrollment started",
   totp_enrolled: "TOTP enrolled",
+  installation_gift_granted: "Pro gift granted",
+  installation_gift_revoked: "Pro gift revoked",
+  gift_granted: "Pro gift granted",
+  gift_revoked: "Pro gift revoked",
+  invite_created: "Invite created",
+  invite_revoked: "Invite revoked",
+  invite_redeemed: "Invite redeemed",
 };
 
 /** Human label for an audit-log action code. */
@@ -506,6 +581,87 @@ export function activeTrialsCount(
       ? num(billing, "active_trials", "trials_active", "trial_active_installations")
       : undefined)
   );
+}
+
+/**
+ * Pro-gift badge for an installation row, e.g. "Gift · 12d left".
+ * Reads `grant_ends_at` (or a nested `grant` object) when the
+ * backend provides it; undefined when absent or already ended,
+ * so old payloads render unchanged.
+ */
+export function grantBadge(
+  item: Json,
+  now: Date = new Date(),
+): string | undefined {
+  const nested = asRecord(pick(item, "grant"));
+  const active = bool(nested, "active");
+  const endsAt = str(item, "grant_ends_at") ?? str(nested, "ends_at");
+  const daysLeftField = num(nested, "days_left");
+  if (active === false) return undefined;
+  let daysLeft = daysLeftField;
+  if (daysLeft === undefined && endsAt) {
+    const ms = new Date(endsAt).getTime() - now.getTime();
+    if (Number.isNaN(ms)) return undefined;
+    daysLeft = Math.ceil(ms / 86_400_000);
+  }
+  if (daysLeft === undefined) return active ? "Gift" : undefined;
+  if (daysLeft <= 0 && active !== true) return undefined;
+  return `Gift · ${Math.max(0, Math.ceil(daysLeft))}d left`;
+}
+
+/** Whether an installation currently has a gift worth revoking. */
+export function hasActiveGrant(item: Json, now: Date = new Date()): boolean {
+  return grantBadge(item, now) !== undefined;
+}
+
+export type InviteStatus = "active" | "redeemed" | "revoked" | "expired";
+
+/**
+ * Invite status for display. The backend's `status` wins when it
+ * is a known value; otherwise the timestamps decide, so a list
+ * rendered from partial payloads still reads correctly.
+ */
+export function inviteStatus(
+  invite: Pick<Invite, "status" | "expires_at" | "redeemed_at" | "revoked_at">,
+  now: Date = new Date(),
+): InviteStatus {
+  const reported = invite.status?.toLowerCase();
+  if (
+    reported === "active" ||
+    reported === "unused" ||
+    reported === "pending"
+  ) {
+    // An "active" invite past its expiry is expired in effect.
+    if (
+      invite.expires_at &&
+      new Date(invite.expires_at).getTime() <= now.getTime() &&
+      !invite.redeemed_at &&
+      !invite.revoked_at
+    ) {
+      return "expired";
+    }
+    return "active";
+  }
+  if (reported === "redeemed" || reported === "revoked" || reported === "expired") {
+    return reported;
+  }
+  if (invite.redeemed_at) return "redeemed";
+  if (invite.revoked_at) return "revoked";
+  if (
+    invite.expires_at &&
+    new Date(invite.expires_at).getTime() <= now.getTime()
+  ) {
+    return "expired";
+  }
+  return "active";
+}
+
+/** Only an unused, unexpired invite can still be revoked. */
+export function canRevokeInvite(
+  invite: Pick<Invite, "status" | "expires_at" | "redeemed_at" | "revoked_at">,
+  now: Date = new Date(),
+): boolean {
+  return inviteStatus(invite, now) === "active";
 }
 
 export function planLabel(plan: string | undefined): string {
