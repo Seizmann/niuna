@@ -183,7 +183,13 @@ func (e *Engine) HandleCommand(ctx context.Context, job jobs.Job) error {
 	}
 	if rctx.AccountUnlinked {
 		// Account-required gate: explain once per PR instead of
-		// running the command. No usage is counted.
+		// running the command. No usage is counted. Suspended
+		// installations and removed/disabled repositories stay
+		// silent, matching every other command path.
+		if rctx.InstallationStatus != "active" || rctx.RepoRemoved ||
+			!rctx.RepoEnabled {
+			return nil
+		}
 		if pr.State != "open" {
 			return nil
 		}
