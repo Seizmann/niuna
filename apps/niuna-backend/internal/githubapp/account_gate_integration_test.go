@@ -118,8 +118,10 @@ func TestIntegrationAccountRequiredGate(t *testing.T) {
 
 	// Link an organization member account: normal flow resumes.
 	if _, err := pool.Exec(ctx, `
-		insert into public.user_installations (user_id, installation_id, role)
-		select $1, id, 'member' from public.installations
+		insert into public.user_installations
+			(user_id, installation_id, github_installation_id, role)
+		select $1, id, github_installation_id, 'member'
+		from public.installations
 		where github_installation_id = $2`, userID, installationID); err != nil {
 		t.Fatalf("link member: %v", err)
 	}

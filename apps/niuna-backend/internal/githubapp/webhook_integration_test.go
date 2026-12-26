@@ -305,6 +305,28 @@ func TestIntegrationRepositoryActivationPromotion(t *testing.T) {
 		installationID, installationID+1,
 		repoJSON(1, "alpha"), repoJSON(2, "beta"), repoJSON(3, "gamma"))
 	send("installation", fmt.Sprintf("promotion-%d-created", unique), created)
+	// Link a website account so the account-required gate does not
+	// divert PR work to a signup notice (2026-12-26).
+	var gateUserID string
+	if err := pool.QueryRow(ctx, `
+		insert into public.users (github_user_id, github_login)
+		values ($1, $2) returning id`,
+		installationID+700_000_000,
+		fmt.Sprintf("promotion-%d", installationID)).Scan(&gateUserID); err != nil {
+		t.Fatalf("seed linked user: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(),
+			`delete from public.users where id = $1`, gateUserID)
+	})
+	if _, err := pool.Exec(ctx, `
+		insert into public.user_installations
+			(user_id, installation_id, github_installation_id, role)
+		select $1, id, github_installation_id, 'member'
+		from public.installations
+		where github_installation_id = $2`, gateUserID, installationID); err != nil {
+		t.Fatalf("link account: %v", err)
+	}
 	assertRepo(1, true, false)
 	assertRepo(2, true, false)
 	assertRepo(3, false, false)
