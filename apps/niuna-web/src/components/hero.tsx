@@ -32,29 +32,29 @@ export function Hero() {
     <>
       <div className={`hero-copy hero-stage${stage >= 1 ? " on" : ""}`}>
         <p className="beta-pill">
-          <i aria-hidden="true" /> Now in beta — free for your first 2 repositories
+          <i aria-hidden="true" /> Open source · Free for your first 2 repositories
         </p>
         <h1>
-          A second reviewer
+          The PR agent that merges
           <br />
-          <span className="grad">on every pull request.</span>
+          <span className="grad">the boring pull requests.</span>
         </h1>
         <p className="lede">
-          RexiO Niuna is an AI code-review GitHub App by SpritexAI. It reads each pull request,
-          posts a summary with inline findings ranked by severity, and re-checks your fixes on
-          the next push — in English or Bangla. It only comments by default; opt-in autonomy
-          toggles let it fix, approve, or merge within boundaries you set per repository.
+          For solo developers and small teams drowning in small PRs. Niuna reviews every pull
+          request with severity-ranked findings and re-checks your fixes on the next push — in
+          English or Bangla. It only comments by default; per-repository opt-in toggles let it
+          fix, approve, and merge inside rules you set.
         </p>
         <div className="hero-ctas">
           <a className="btn btn-primary" href={GITHUB_APP_URL}>
             <GithubIcon /> Install on GitHub — free
           </a>
-          <a className="btn btn-ghost" href="#how-it-works">
-            See how it works <ArrowIcon />
+          <a className="btn btn-ghost" href="#demo">
+            Watch the 58-second demo <ArrowIcon />
           </a>
         </div>
         <p className="microcopy">
-          Free: 2 repositories · 50 reviews/month · No credit card · Code never stored
+          Free: 2 repositories · 50 reviews/month · Pro $9/month flat, not per seat · No card · Code never stored
         </p>
       </div>
 
@@ -110,7 +110,7 @@ export function Hero() {
             ["50", "Free reviews every month"],
             ["10", "Inline comments per review"],
             ["0", "Lines of your code stored"],
-            ["2", "Languages — English + Bangla"],
+            ["$9", "Pro per month, flat per installation"],
           ].map(([num, label]) => (
             <div className="stat" key={label}>
               <b>{num}</b>
