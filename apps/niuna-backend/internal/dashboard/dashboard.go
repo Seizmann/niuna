@@ -61,6 +61,11 @@ const SessionCookieName = "niuna_session"
 const (
 	stateCookieName  = "niuna_oauth_state"
 	returnCookieName = "niuna_oauth_return_to"
+	// refCookieName / inviteCookieName carry referral and
+	// creator-invite attribution codes from sign-in start to the
+	// OAuth callback, with the same short lifetime as state.
+	refCookieName    = "niuna_oauth_ref"
+	inviteCookieName = "niuna_oauth_invite"
 	// csrfHeader must be present on every mutation. A custom header
 	// forces a CORS preflight cross-origin, which only the website
 	// origin passes; same-site form posts cannot set it.
@@ -89,8 +94,9 @@ type Installation struct {
 	AccountType          string `json:"account_type"`
 	// Plan is the stored billing plan ("free"/"paid"); Polar and
 	// manual grants own it. EffectivePlan is what limits/features
-	// use: "paid" while a star trial is active. The handler fills
-	// EffectivePlan per request (it is time-dependent).
+	// use: "paid" while a star trial or Pro grant is active. The
+	// handler fills EffectivePlan per request (it is
+	// time-dependent).
 	Plan               string     `json:"plan"`
 	EffectivePlan      string     `json:"effective_plan"`
 	Status             string     `json:"status"`
@@ -98,6 +104,10 @@ type Installation struct {
 	ActiveRepositories int        `json:"active_repositories"`
 	TrialClaimedAt     *time.Time `json:"trial_claimed_at"`
 	TrialEndsAt        *time.Time `json:"trial_ends_at"`
+	// GrantEndsAt is the max end over non-revoked Pro grants
+	// (trial/referral/admin gift/creator invite), denormalized
+	// on the installation row.
+	GrantEndsAt *time.Time `json:"grant_ends_at"`
 	// CycleStartedAt anchors the monthly usage cycle; the derived
 	// window is what the API returns, not the anchor itself.
 	CycleStartedAt time.Time `json:"-"`
@@ -105,7 +115,26 @@ type Installation struct {
 
 // EffectivePlanAt resolves the effective plan at now.
 func (inst Installation) EffectivePlanAt(now time.Time) string {
-	return plan.Effective(inst.Plan, inst.TrialEndsAt, now)
+	return plan.Effective(inst.Plan, inst.TrialEndsAt, inst.GrantEndsAt, now)
+}
+
+// Grant is the Pro-grant block in overview/billing responses: the
+// later of the trial end and the grant-ledger end, so a stacked
+// gift/reward never appears to shorten Pro.
+type Grant struct {
+	Active   bool       `json:"active"`
+	EndsAt   *time.Time `json:"ends_at"`
+	DaysLeft int        `json:"days_left"`
+}
+
+// GrantAt builds the grant block for this installation at now.
+func (inst Installation) GrantAt(now time.Time) Grant {
+	ends := plan.LaterEndsAt(inst.TrialEndsAt, inst.GrantEndsAt)
+	return Grant{
+		Active:   plan.GrantActive(ends, now),
+		EndsAt:   ends,
+		DaysLeft: plan.DaysLeft(ends, now),
+	}
 }
 
 // Trial is the star-trial block in overview/billing responses.
@@ -228,7 +257,24 @@ type Store interface {
 	// ClaimTrial atomically claims the one-time star trial:
 	// claimed=false when the installation is already paid or the
 	// trial was already claimed (race-safe conditional update).
+	// The trial pro_grants row and grant_ends_at update land in
+	// the same transaction.
 	ClaimTrial(ctx context.Context, installationID string) (claimedAt, endsAt time.Time, claimed bool, err error)
+	// ReferralSummary returns the user's referral code (generated
+	// lazily on first read) and referral progress.
+	ReferralSummary(ctx context.Context, userID string, now time.Time) (ReferralSummary, error)
+	// AttributeReferral records referral attribution from a code
+	// presented at sign-in. Invalid, self, already-referred, and
+	// already-active (completed reviews exist) cases are silent
+	// no-ops, never sign-in failures.
+	AttributeReferral(ctx context.Context, userID, code string) error
+	// SetPendingInvite records a creator-invite code presented at
+	// sign-in as pending redemption. Invalid/expired/revoked/
+	// redeemed codes are silent no-ops.
+	SetPendingInvite(ctx context.Context, userID, code string) error
+	// RedeemPendingInvite redeems the pending invite onto the
+	// user's earliest personal installation, exactly once.
+	RedeemPendingInvite(ctx context.Context, userID string) error
 	RepositoryCounts(ctx context.Context, installationID string) (active, total int, err error)
 	RecentReviews(ctx context.Context, installationID string, limit int) ([]RecentReview, error)
 	ListRepositories(ctx context.Context, installationID string) ([]Repository, error)
@@ -361,6 +407,7 @@ func New(opts Options) http.Handler {
 	mux.Handle("GET /api/v1/dashboard/repositories", h.session(http.HandlerFunc(h.repositories)))
 	mux.Handle("PATCH /api/v1/dashboard/repositories/{id}", h.csrf(h.session(http.HandlerFunc(h.patchRepository))))
 	mux.Handle("GET /api/v1/dashboard/billing", h.session(http.HandlerFunc(h.billing)))
+	mux.Handle("GET /api/v1/dashboard/referral", h.session(http.HandlerFunc(h.referral)))
 	mux.Handle("POST /api/v1/billing/checkout", h.csrf(h.session(http.HandlerFunc(h.billingCheckout))))
 	mux.Handle("POST /api/v1/billing/trial/claim", h.csrf(h.session(http.HandlerFunc(h.claimTrial))))
 	mux.Handle("POST /api/v1/billing/portal", h.csrf(h.session(http.HandlerFunc(h.billingPortal))))
@@ -379,12 +426,14 @@ func (h *handler) fallback(w http.ResponseWriter, r *http.Request) {
 		"/api/v1/auth/logout", "/api/v1/me",
 		"/api/v1/dashboard/overview", "/api/v1/dashboard/repositories",
 		"/api/v1/dashboard/billing", "/api/v1/dashboard/settings",
+		"/api/v1/dashboard/referral",
 		"/api/v1/billing/checkout", "/api/v1/billing/portal",
 		"/api/v1/billing/trial/claim",
 		"/api/v1/admin/me", "/api/v1/admin/totp/status",
 		"/api/v1/admin/totp/enroll", "/api/v1/admin/totp/verify",
 		"/api/v1/admin/overview", "/api/v1/admin/installations",
 		"/api/v1/admin/users", "/api/v1/admin/billing",
+		"/api/v1/admin/invites",
 		"/api/v1/admin/models", "/api/v1/admin/models/reorder":
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed",
 			"method not allowed for this route")

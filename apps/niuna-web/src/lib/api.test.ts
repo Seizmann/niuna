@@ -5,6 +5,7 @@ import {
   apiBaseUrl,
   claimProTrial,
   fetchOverview,
+  fetchReferral,
   formatRelativeTime,
   logout,
   patchRepository,
@@ -37,6 +38,20 @@ describe("apiBaseUrl and signInUrl", () => {
     expect(apiBaseUrl()).toBe("http://localhost:8080");
     expect(signInUrl("/dashboard/billing")).toBe(
       "http://localhost:8080/api/v1/auth/github/start?return_to=%2Fdashboard%2Fbilling",
+    );
+  });
+
+  it("carries referral and invite codes for the attribution cookie", () => {
+    vi.stubEnv("NEXT_PUBLIC_API_BASE_URL", "");
+    expect(signInUrl("/dashboard", { ref: "abc123" })).toBe(
+      "https://niuna-api.rexio.pro/api/v1/auth/github/start?return_to=%2Fdashboard&ref=abc123",
+    );
+    expect(signInUrl("/dashboard", { invite: "inv 42/x" })).toBe(
+      "https://niuna-api.rexio.pro/api/v1/auth/github/start?return_to=%2Fdashboard&invite=inv+42%2Fx",
+    );
+    // Empty attribution adds nothing.
+    expect(signInUrl("/dashboard", { ref: null, invite: "" })).toBe(
+      "https://niuna-api.rexio.pro/api/v1/auth/github/start?return_to=%2Fdashboard",
     );
   });
 });
@@ -130,6 +145,30 @@ describe("dashboard requests", () => {
     const error = await fetchOverview().catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).code).toBe("network_error");
+  });
+});
+
+describe("referral", () => {
+  it("fetches the referral state with credentials and installation id", async () => {
+    const fetchMock = stubFetch(
+      Response.json({
+        code: "abc123",
+        link: "https://niuna.rexio.pro/r/abc123",
+        referred_count: 2,
+        milestones_reached: 1,
+        reward_days_this_month: 10,
+        cap_days: 30,
+        referrals: [
+          { login: "octo", reviews_completed: 20, milestone_reached: true },
+        ],
+      }),
+    );
+    const result = await fetchReferral("inst-1");
+    expect(result.referred_count).toBe(2);
+    expect(result.cap_days).toBe(30);
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("/api/v1/dashboard/referral?installation_id=inst-1");
+    expect(init.credentials).toBe("include");
   });
 });
 

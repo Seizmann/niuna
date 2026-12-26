@@ -193,6 +193,76 @@ Markers used in this document:
   14 days (once per customer), later renewal charges discretionary;
   Polar processes refunds.
 
+### Pro grants, referrals, and creator invites
+
+- **DECISION** (Sijan, 2026-12-26) Every non-billing Pro
+  entitlement is a row in the `pro_grants` ledger (migration
+  `20261226000013_pro_grants_referrals_invites.sql`), source one of
+  `trial`, `referral`, `admin_gift`, `creator_invite`.
+  `installations.grant_ends_at` is the denormalized max `ends_at`
+  over non-revoked grants, maintained by the backend in the same
+  transaction as every grant insert/revoke. Effective plan is paid
+  while the stored plan is paid, a star trial is active, **or**
+  `grant_ends_at > now()` — for every limit/feature, including the
+  free-repository database trigger. Billing still reads the stored
+  plan only. Existing trial claims were backfilled as `trial`
+  grant rows; new trial claims insert one in the claim transaction
+  (spanning exactly the trial window; `grant_ends_at` becomes the
+  max of the existing grant end and the trial end).
+- **DECISION** (2026-12-26) Grants **stack**: a new gift, referral
+  reward, or invite redemption starts at
+  `max(now, grant_ends_at)` when that end is still future, so
+  overlapping entitlements extend Pro instead of wasting days.
+  Usage counting does **not** reset: an active grant is effective
+  paid with the 500 limit on the normal monthly anchored cycle
+  (the trial window still wins while the trial itself runs), so
+  there is no window-reset exploit. Overview/billing report a
+  `grant` block (`active`, `ends_at` = later of trial/grant end,
+  `days_left`) and `installation.grant_ends_at`.
+- **DECISION** (2026-12-26) **Referrals**: every user has an
+  8-character referral code (generated lazily) and link
+  `https://niuna.rexio.pro/r/<code>`.
+  `GET /api/v1/dashboard/referral` returns code, link,
+  referred/milestone counts, reward days this month, the 30-day
+  cap, and referred users with completed-review counts.
+  Attribution rides sign-in (`?ref=CODE` into a short-lived
+  cookie, recorded at the OAuth callback): one referrer per
+  referred user ever, self-referral rejected, and an account that
+  already has completed reviews cannot be retroactively
+  attributed. When the referred user completes **20 counted
+  reviews** across installations they own, the referrer earns
+  **3 Pro days** on their earliest active personal installation,
+  capped at **30 reward days per calendar month (UTC)**. Finance
+  rule: if the cap is already full the milestone is still marked
+  reached with reward 0 — it does not roll into next month. If
+  the referrer has no active personal installation yet, the
+  milestone stays open and a later completion settles it.
+  Settlement is exactly-once (row locks) and best-effort after
+  usage completion, so a failure never fails the review job.
+- **DECISION** (2026-12-26) **Admin gifts**:
+  `POST /api/v1/admin/installations/{id}/gift` `{days 1..3650,
+  reason}` stacks Pro days onto an installation;
+  `POST .../gift/revoke` `{reason}` revokes active `admin_gift`
+  grants only (trial/referral/invite grants keep running) and
+  recomputes `grant_ends_at`. Both are audit-logged in the same
+  transaction. Admin installation list/detail carry
+  `grant_ends_at`/`grant_active`, the effective-plan filter and
+  overview plan mix count grants as paid, and the overview counts
+  `active_grants`.
+- **DECISION** (2026-12-26) **Creator invites**: the admin mints
+  single-use codes (`POST /api/v1/admin/invites` `{label,
+  expires_in_days = 14}`); the code and
+  `https://niuna.rexio.pro/invite/<code>` link are returned
+  **once** and only the SHA-256 hash is stored. Sign-in accepts
+  `?invite=CODE`; a live invite becomes the user's pending invite
+  and redeems exactly once — **30 Pro days** on their earliest
+  active personal installation — at login or the next dashboard
+  reconcile after installing. Expired/revoked/redeemed codes are
+  silent no-ops at sign-in and never break it.
+  `GET /api/v1/admin/invites` lists invites with derived status;
+  `POST /api/v1/admin/invites/{id}/revoke` revokes an unredeemed
+  invite (redeemed invites answer conflict).
+
 ### Limit counting
 
 - **DECISION** Every auto review, incremental re-review, and command
@@ -504,7 +574,11 @@ Markers used in this document:
     overview, installation/user lists with block/unblock, billing
     summary, LLM model CRUD/reorder with write-only API keys, and
     an audit log written in the same transaction as each mutation.
-    Console sign-in returns via the exact allowlisted
+    Pro grants/invites (2026-12-26): installation gift/revoke and
+    creator-invite mint/list/revoke under the same session +
+    is_admin + TOTP-elevation + CSRF rules, audit-logged in the
+    mutation transaction; invite codes are shown once and stored
+    hashed. Console sign-in returns via the exact allowlisted
     `return_to=/console` to the console origin configured by
     `CONSOLE_ORIGIN` in the server environment (no committed
     default; unset disables console CORS and the `/console`
@@ -557,7 +631,10 @@ Markers used in this document:
   reviews (installation, repo, PR number, head SHA, status — for
   incremental dedupe), subscriptions (provider ids, plan, status),
   sessions (hashed opaque session tokens), user_installations
-  (dashboard ownership mapping refreshed at login; step 8b).
+  (dashboard ownership mapping refreshed at login; step 8b),
+  pro_grants (non-billing Pro entitlement ledger), referrals
+  (one referrer per referred user), creator_invites (hashed
+  single-use codes) — 2026-12-26.
 - **DEFAULT** On uninstall, installation data is deleted after a
   short grace period; usage aggregates may be kept anonymously.
 - **DEFAULT** Account deletion is available from the dashboard.
@@ -700,3 +777,6 @@ All 46 decisions behind this document are recorded in
 2026-12-24. The autonomy-boundaries decisions Sijan made on
 2026-12-25 are recorded there as items 47 onwards and supersede
 the earlier comment-only decisions where this document notes it.
+The star-trial and status-comment decisions (2026-12-25) are items
+55–62; the Pro grants/referrals/creator-invites decisions
+(2026-12-26) are items 63 onwards.

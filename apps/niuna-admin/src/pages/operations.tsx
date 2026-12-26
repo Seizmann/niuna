@@ -28,6 +28,8 @@ import {
   formatDate,
   formatMoney,
   formatRelative,
+  grantBadge,
+  hasActiveGrant,
   humanizeAction,
   list,
   money,
@@ -41,12 +43,13 @@ import {
   type Json,
 } from "../lib/api";
 import type { Route } from "../lib/route";
+import { GiftDialog, RevokeGiftDialog } from "./gift";
 
 // ---------------------------------------------------------------------
 // Shared bits
 // ---------------------------------------------------------------------
 
-function Kpi({
+export function Kpi({
   label,
   value,
   sub,
@@ -66,7 +69,7 @@ function Kpi({
   );
 }
 
-function PageHead({
+export function PageHead({
   title,
   sub,
   children,
@@ -699,6 +702,8 @@ export function InstallationsPage({ initialSearch }: { initialSearch: string }) 
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<Json | null>(null);
   const [confirm, setConfirm] = useState<{ item: Json; block: boolean } | null>(null);
+  const [gifting, setGifting] = useState<Json | null>(null);
+  const [revokingGift, setRevokingGift] = useState<Json | null>(null);
   const [busy, setBusy] = useState(false);
   const toast = useToast();
 
@@ -869,6 +874,9 @@ export function InstallationsPage({ initialSearch }: { initialSearch: string }) 
                           {trialBadge(item) && (
                             <span className="chip chip-trial">{trialBadge(item)}</span>
                           )}
+                          {grantBadge(item) && (
+                            <span className="chip chip-gift">{grantBadge(item)}</span>
+                          )}
                         </span>
                       </td>
                       <td className="usage-cell">
@@ -899,16 +907,28 @@ export function InstallationsPage({ initialSearch }: { initialSearch: string }) 
                         {formatDate(str(item, "installed_at") ?? str(item, "created_at"))}
                       </td>
                       <td className="num-cell">
-                        <button
-                          type="button"
-                          className={blocked ? "btn btn-outline btn-small" : "btn btn-ghost-danger btn-small"}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setConfirm({ item, block: !blocked });
-                          }}
-                        >
-                          {blocked ? "Unblock" : "Block"}
-                        </button>
+                        <span className="row-actions">
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-small"
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setGifting(item);
+                            }}
+                          >
+                            <Icon name="gift" size={14} /> Gift
+                          </button>
+                          <button
+                            type="button"
+                            className={blocked ? "btn btn-outline btn-small" : "btn btn-ghost-danger btn-small"}
+                            onClick={(event) => {
+                              event.stopPropagation();
+                              setConfirm({ item, block: !blocked });
+                            }}
+                          >
+                            {blocked ? "Unblock" : "Block"}
+                          </button>
+                        </span>
                       </td>
                     </tr>
                   );
@@ -925,6 +945,30 @@ export function InstallationsPage({ initialSearch }: { initialSearch: string }) 
           item={selected}
           onClose={() => setSelected(null)}
           onToggleBlock={(item, block) => setConfirm({ item, block })}
+          onGift={(item) => setGifting(item)}
+          onRevokeGift={(item) => setRevokingGift(item)}
+        />
+      )}
+      {gifting && (
+        <GiftDialog
+          item={gifting}
+          onClose={() => setGifting(null)}
+          onDone={() => {
+            setGifting(null);
+            setSelected(null);
+            reload();
+          }}
+        />
+      )}
+      {revokingGift && (
+        <RevokeGiftDialog
+          item={revokingGift}
+          onClose={() => setRevokingGift(null)}
+          onDone={() => {
+            setRevokingGift(null);
+            setSelected(null);
+            reload();
+          }}
         />
       )}
       {confirm && (
@@ -950,10 +994,14 @@ function InstallationDrawer({
   item,
   onClose,
   onToggleBlock,
+  onGift,
+  onRevokeGift,
 }: {
   item: Json;
   onClose: () => void;
   onToggleBlock: (item: Json, block: boolean) => void;
+  onGift: (item: Json) => void;
+  onRevokeGift: (item: Json) => void;
 }) {
   const id = str(item, "id");
   const { data, error, loading, reload } = useAsync<Json>(
@@ -1009,6 +1057,9 @@ function InstallationDrawer({
           {trialBadge(merged) && (
             <span className="chip chip-trial">{trialBadge(merged)}</span>
           )}
+          {grantBadge(merged) && (
+            <span className="chip chip-gift">{grantBadge(merged)}</span>
+          )}
           <StatusPill status={str(merged, "status")} />
         </div>
 
@@ -1040,6 +1091,15 @@ function InstallationDrawer({
                 <dt>Installed</dt>
                 <dd>{formatDate(str(merged, "installed_at") ?? str(merged, "created_at"))}</dd>
               </div>
+              {hasActiveGrant(merged) && (
+                <div>
+                  <dt>Pro gift until</dt>
+                  <dd>
+                    {formatDate(str(merged, "grant_ends_at"))}
+                    {grantBadge(merged) ? ` · ${grantBadge(merged)}` : ""}
+                  </dd>
+                </div>
+              )}
               {str(merged, "uninstalled_at") && (
                 <div>
                   <dt>Uninstalled</dt>
@@ -1095,6 +1155,22 @@ function InstallationDrawer({
         )}
 
         <div className="drawer-foot">
+          <button
+            type="button"
+            className="btn btn-outline"
+            onClick={() => onGift(merged)}
+          >
+            <Icon name="gift" size={16} /> Gift Pro days
+          </button>
+          {hasActiveGrant(merged) && (
+            <button
+              type="button"
+              className="btn btn-ghost-danger"
+              onClick={() => onRevokeGift(merged)}
+            >
+              Revoke Pro gift
+            </button>
+          )}
           <button
             type="button"
             className={blocked ? "btn btn-primary" : "btn btn-danger"}

@@ -22,14 +22,17 @@ import {
   CheckIcon,
   ChevronRightIcon,
 } from "@/components/icons";
+import { GrantBanner, ReferralCard } from "@/components/referral-card";
 import { TrialCard } from "@/components/trial-card";
 import {
   createPolarCheckout,
   createPolarPortal,
   fetchBilling,
+  fetchReferral,
   formatDate,
   planLabel,
 } from "@/lib/api";
+import { activeGrant } from "@/lib/referral";
 
 const PRO_FEATURES = [
   "500 reviews / month",
@@ -47,6 +50,7 @@ export function BillingClient() {
     fetchBilling,
     selected?.id ?? null,
   );
+  const referral = useApiData(fetchReferral, selected?.id ?? null);
   const [busy, setBusy] = useState<"checkout" | "portal" | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   // Polar redirects back with ?checkout=success; the plan itself
@@ -78,7 +82,13 @@ export function BillingClient() {
   // stored plan stays Free; older backends omit both fields.
   const effectivePlan = data.effective_plan ?? plan;
   const trialActive = plan !== "paid" && data.trial?.active === true;
-  const currentPlanLabel = trialActive ? "Pro trial" : planLabel(effectivePlan);
+  const grant = activeGrant(data.grant, data.installation);
+  const grantActive = plan !== "paid" && grant !== null;
+  const currentPlanLabel = grantActive
+    ? "Pro gift"
+    : trialActive
+      ? "Pro trial"
+      : planLabel(effectivePlan);
   const checkoutAvailable = data.polar_checkout_available;
   const portalAvailable = data.polar_portal_available;
   const usagePercent =
@@ -133,6 +143,8 @@ export function BillingClient() {
         </p>
       ) : null}
 
+      <GrantBanner grant={grant} />
+
       <TrialCard
         plan={plan}
         trial={data.trial}
@@ -144,6 +156,13 @@ export function BillingClient() {
           if (claimed) toast("7-day Pro trial active. Enjoy Pro!", "ok");
           reload();
         }}
+      />
+
+      <ReferralCard
+        data={referral.data}
+        loading={referral.loading}
+        error={referral.error}
+        onRetry={referral.reload}
       />
 
       <div className="two-col">
@@ -217,7 +236,13 @@ export function BillingClient() {
 
         <section className="go-pro" aria-labelledby="pro-plan">
           <span className="popular">
-            {plan === "paid" ? "Pro active" : trialActive ? "Trial active" : "Most popular"}
+            {plan === "paid"
+              ? "Pro active"
+              : grantActive
+                ? "Gift active"
+                : trialActive
+                  ? "Trial active"
+                  : "Most popular"}
           </span>
           <h2 id="pro-plan">Pro</h2>
           <p className="price">

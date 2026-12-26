@@ -28,6 +28,7 @@ import {
   type TotpEnrollResponse,
 } from "./lib/api";
 import { routeFromHash, type Route } from "./lib/route";
+import { InvitesPage } from "./pages/invites";
 import { InstallationsPage, OverviewPage, UsersPage } from "./pages/operations";
 import { BillingPage, ModelsPage, SettingsPage } from "./pages/system";
 
@@ -49,7 +50,7 @@ const NAV: Array<{
   items: Array<{
     route: Route;
     label: string;
-    icon: "overview" | "installations" | "users" | "models" | "billing" | "settings";
+    icon: "overview" | "installations" | "users" | "invites" | "models" | "billing" | "settings";
     countKey?: string;
   }>;
 }> = [
@@ -59,6 +60,7 @@ const NAV: Array<{
       { route: "overview", label: "Overview", icon: "overview" },
       { route: "installations", label: "Installations", icon: "installations", countKey: "installations" },
       { route: "users", label: "Users", icon: "users", countKey: "users" },
+      { route: "invites", label: "Invites", icon: "invites" },
     ],
   },
   {
@@ -75,6 +77,7 @@ const TITLES: Record<Route, string> = {
   overview: "Overview",
   installations: "Installations",
   users: "Users",
+  invites: "Invites",
   models: "LLM Models",
   billing: "Billing",
   settings: "Settings",
@@ -199,6 +202,7 @@ function Console() {
           o: "overview",
           i: "installations",
           u: "users",
+          n: "invites",
           m: "models",
           b: "billing",
           s: "settings",
@@ -402,6 +406,7 @@ function Console() {
             <InstallationsPage key={searchSeed} initialSearch={searchSeed} />
           )}
           {route === "users" && <UsersPage />}
+          {route === "invites" && <InvitesPage />}
           {route === "models" && <ModelsPage />}
           {route === "billing" && <BillingPage />}
           {route === "settings" && (
@@ -426,6 +431,7 @@ function Console() {
             ["overview", "Overview", "overview"],
             ["installations", "Installs", "installations"],
             ["users", "Users", "users"],
+            ["invites", "Invites", "invites"],
             ["models", "Models", "models"],
             ["billing", "Billing", "billing"],
           ] as const

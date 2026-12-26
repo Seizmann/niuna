@@ -56,10 +56,12 @@ var errUnknownInstallation = errors.New("unknown installation")
 
 type installationRow struct {
 	id string
-	// plan is the stored billing plan; trialEndsAt upgrades the
-	// effective plan to paid while the star trial runs.
+	// plan is the stored billing plan; trialEndsAt/grantEndsAt
+	// upgrade the effective plan to paid while a star trial or
+	// Pro grant runs.
 	plan                        string
 	trialEndsAt                 *time.Time
+	grantEndsAt                 *time.Time
 	status                      string
 	repositorySelection         string
 	previousRepositorySelection string
@@ -69,9 +71,11 @@ type installationRow struct {
 }
 
 // effectivePlan is the plan activation/promotion/limit-comment
-// decisions must use: paid while a star trial is active.
+// decisions must use: paid while a star trial or Pro grant is
+// active.
 func (inst installationRow) effectivePlan() string {
-	return plan.Effective(inst.plan, inst.trialEndsAt, time.Now())
+	return plan.Effective(inst.plan, inst.trialEndsAt, inst.grantEndsAt,
+		time.Now())
 }
 
 // reconciliationExpectation is the stored installation state observed
@@ -708,11 +712,12 @@ func upsertInstallation(ctx context.Context, tx pgx.Tx, ref InstallationRef, sta
 	if ref.Account.ID <= 0 {
 		var row installationRow
 		err := tx.QueryRow(ctx, `
-			select id, plan, trial_ends_at, status,
+			select id, plan, trial_ends_at, grant_ends_at, status,
 			       coalesce(repository_selection, ''), updated_at
 			from public.installations
 			where github_installation_id = $1 for update`, ref.ID).
-			Scan(&row.id, &row.plan, &row.trialEndsAt, &row.status,
+			Scan(&row.id, &row.plan, &row.trialEndsAt, &row.grantEndsAt,
+				&row.status,
 				&row.repositorySelection, &row.previousUpdatedAt)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return installationRow{}, errUnknownInstallation
@@ -786,9 +791,10 @@ func upsertInstallation(ctx context.Context, tx pgx.Tx, ref InstallationRef, sta
 					and excluded.status = 'active' then now()
 				else public.installations.installed_at
 			end
-		returning id, plan, trial_ends_at, status, coalesce(repository_selection, '')`,
+		returning id, plan, trial_ends_at, grant_ends_at, status, coalesce(repository_selection, '')`,
 		ref.ID, ref.Account.ID, ref.Account.Login, accountType, status, selection).
-		Scan(&row.id, &row.plan, &row.trialEndsAt, &row.status, &row.repositorySelection)
+		Scan(&row.id, &row.plan, &row.trialEndsAt, &row.grantEndsAt,
+			&row.status, &row.repositorySelection)
 	if err != nil {
 		return installationRow{}, fmt.Errorf("upsert installation: %w", err)
 	}

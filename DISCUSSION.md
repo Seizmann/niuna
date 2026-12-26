@@ -263,3 +263,36 @@ Can be defaults in REQUIREMENT.md, confirm later:
     work, and in-progress bodies carry no delivery marker so
     partial-failure recovery can never mistake them for final
     output. (2026-12-25)
+
+## Decided by Sijan — Pro grants, referrals, creator invites (2026-12-26)
+
+63. **Pro grants ledger**: every non-billing Pro entitlement (star
+    trial, referral reward, admin gift, creator invite) is a
+    `pro_grants` row; `installations.grant_ends_at` denormalizes
+    the max non-revoked end. Effective plan is paid while stored
+    paid, trial active, or `grant_ends_at > now()` everywhere,
+    including the repo-cap trigger. Existing trials backfilled.
+    Grants stack from `max(now, grant_ends_at)`; usage counting
+    stays on the monthly anchored cycle (no window reset), with
+    the trial window unchanged while the trial runs. (2026-12-26)
+64. **Referrals**: 8-character code + `https://niuna.rexio.pro/r/<code>`
+    link, attribution at GitHub sign-in via `?ref=`. One referrer
+    per referred user ever, no self-referral, no retroactive
+    attribution of already-active accounts. Referred user
+    completing 20 counted reviews earns the referrer 3 Pro days
+    (earliest active personal installation), capped at 30 reward
+    days per UTC calendar month; cap-full marks the milestone
+    with reward 0 (no rollover), and a referrer without an active
+    personal installation settles on a later completion.
+    (2026-12-26)
+65. **Admin gifts**: admin can stack 1–3650 Pro days onto an
+    installation with a required reason, and revoke active admin
+    gifts (other sources keep running); both audit-logged.
+    (2026-12-26)
+66. **Creator invites**: admin mints single-use codes (label,
+    default 14-day expiry), shown once, stored as SHA-256 hash
+    only; `https://niuna.rexio.pro/invite/<code>` sign-in makes it
+    pending and it redeems exactly once for 30 Pro days on the
+    user's earliest active personal installation (login or
+    dashboard reconcile). Dead codes never break sign-in.
+    (2026-12-26)

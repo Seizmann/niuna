@@ -91,6 +91,18 @@ const PATHS: Record<string, ReactNode> = {
       <path d="M12 3.4v2.6M12 18v2.6M3.4 12H6M18 12h2.6M5.9 5.9l1.9 1.9M16.2 16.2l1.9 1.9M18.1 5.9l-1.9 1.9M7.8 16.2l-1.9 1.9" />
     </>
   ),
+  invites: (
+    <>
+      <rect x="3" y="5.5" width="18" height="13" rx="2.2" />
+      <path d="m3.5 7 8.5 6 8.5-6" />
+    </>
+  ),
+  gift: (
+    <>
+      <rect x="3.5" y="8" width="17" height="4" rx="1" />
+      <path d="M5.5 12v8a1.5 1.5 0 0 0 1.5 1.5h10A1.5 1.5 0 0 0 18.5 20v-8M12 8v13.5M12 8H8.2a2.7 2.7 0 1 1 2.7-2.7c1 0 1.1 2.7 1.1 2.7Zm0 0h3.8a2.7 2.7 0 1 0-2.7-2.7C12.1 5.3 12 8 12 8Z" />
+    </>
+  ),
   search: (
     <>
       <circle cx="11" cy="11" r="6.5" />
@@ -258,6 +270,12 @@ export function StatusPill({ status }: { status: string | undefined }) {
   } else if (value === "paid") {
     tone = "ok";
     label = "Paid";
+  } else if (value === "redeemed") {
+    tone = "ok";
+    label = "Redeemed";
+  } else if (value === "revoked") {
+    tone = "danger";
+    label = "Revoked";
   } else if (value === "refunded") {
     tone = "warn";
     label = "Refunded";

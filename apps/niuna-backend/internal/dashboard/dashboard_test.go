@@ -25,6 +25,9 @@ type fakeStore struct {
 	repos         []Repository
 	subscription  *Subscription
 	usage         int
+	attributedRef string
+	pendingInvite string
+	redeemed      bool
 }
 
 func newFakeStore() *fakeStore {
@@ -119,6 +122,33 @@ func (f *fakeStore) ClaimTrial(_ context.Context, installationID string) (
 		return claimed, ends, true, nil
 	}
 	return time.Time{}, time.Time{}, false, nil
+}
+
+func (f *fakeStore) ReferralSummary(_ context.Context, _ string,
+	_ time.Time) (ReferralSummary, error) {
+	return ReferralSummary{
+		Code: "ABCD2345", Link: referralLinkBase + "ABCD2345",
+		ReferredCount: 1, MilestonesReached: 0,
+		RewardDaysThisMonth: 0, CapDays: 30,
+		Referrals: []ReferralEntry{
+			{Login: "friend", ReviewsCompleted: 12},
+		},
+	}, nil
+}
+
+func (f *fakeStore) AttributeReferral(_ context.Context, _, code string) error {
+	f.attributedRef = code
+	return nil
+}
+
+func (f *fakeStore) SetPendingInvite(_ context.Context, _, code string) error {
+	f.pendingInvite = code
+	return nil
+}
+
+func (f *fakeStore) RedeemPendingInvite(_ context.Context, _ string) error {
+	f.redeemed = true
+	return nil
 }
 
 func (f *fakeStore) RepositoryCounts(_ context.Context, _ string) (int, int, error) {

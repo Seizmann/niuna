@@ -25,6 +25,9 @@ type fakeAdminStore struct {
 	recovery      map[string]bool // hash -> used
 	audit         []string
 	nextModelID   int
+	invites       map[string]*CreatorInvite
+	inviteHashes  map[string]bool
+	nextInviteID  int
 }
 
 const (
@@ -56,8 +59,11 @@ func newFakeAdminStore() *fakeAdminStore {
 			otherUserID: {ID: otherUserID, Login: "someone",
 				Status: "active"},
 		},
-		recovery:    map[string]bool{},
-		nextModelID: 1,
+		recovery:     map[string]bool{},
+		nextModelID:  1,
+		invites:      map[string]*CreatorInvite{},
+		inviteHashes: map[string]bool{},
+		nextInviteID: 1,
 	}
 }
 
@@ -338,6 +344,97 @@ func (f *fakeAdminStore) RecoveryCodesRemaining(_ context.Context, _ string) (in
 		}
 	}
 	return remaining, nil
+}
+
+func (f *fakeAdminStore) GiftInstallation(_ context.Context, actorID,
+	id string, days int, reason string, now time.Time) (
+	AdminInstallation, ProGrant, error) {
+	inst, ok := f.installations[id]
+	if !ok {
+		return AdminInstallation{}, ProGrant{}, ErrNotFound
+	}
+	if inst.Status == "uninstalled" {
+		return AdminInstallation{}, ProGrant{}, ErrConflict
+	}
+	starts := now
+	if inst.GrantEndsAt != nil && inst.GrantEndsAt.After(now) {
+		starts = *inst.GrantEndsAt
+	}
+	ends := starts.Add(time.Duration(days) * 24 * time.Hour)
+	inst.GrantEndsAt = &ends
+	inst.GrantActive = true
+	inst.EffectivePlan = "paid"
+	f.audit = append(f.audit, "pro_gift_granted")
+	return *inst, ProGrant{
+		ID: "grant-1", InstallationID: id, Source: "admin_gift",
+		StartsAt: starts, EndsAt: ends, Reason: &reason,
+		CreatedBy: &actorID, CreatedAt: now,
+	}, nil
+}
+
+func (f *fakeAdminStore) RevokeInstallationGift(_ context.Context, _,
+	id, _ string, _ time.Time) (AdminInstallation, int, error) {
+	inst, ok := f.installations[id]
+	if !ok {
+		return AdminInstallation{}, 0, ErrNotFound
+	}
+	revoked := 0
+	if inst.GrantActive {
+		revoked = 1
+	}
+	inst.GrantEndsAt = nil
+	inst.GrantActive = false
+	inst.EffectivePlan = inst.Plan
+	f.audit = append(f.audit, "pro_gift_revoked")
+	return *inst, revoked, nil
+}
+
+func (f *fakeAdminStore) ListInvites(_ context.Context,
+	now time.Time) ([]CreatorInvite, error) {
+	invites := []CreatorInvite{}
+	for _, inv := range f.invites {
+		copy := *inv
+		copy.statusAt(now)
+		invites = append(invites, copy)
+	}
+	return invites, nil
+}
+
+func (f *fakeAdminStore) CreateInvite(_ context.Context, actorID,
+	label, codeHash string, expiresAt, now time.Time) (CreatorInvite, error) {
+	if f.inviteHashes[codeHash] {
+		return CreatorInvite{}, ErrConflict
+	}
+	f.inviteHashes[codeHash] = true
+	id := fmt.Sprintf("66666666-6666-6666-6666-%012d", f.nextInviteID)
+	f.nextInviteID++
+	inv := &CreatorInvite{
+		ID: id, Label: label, ExpiresAt: expiresAt,
+		CreatedBy: &actorID, CreatedAt: now,
+	}
+	inv.statusAt(now)
+	f.invites[id] = inv
+	f.audit = append(f.audit, "creator_invite_created")
+	return *inv, nil
+}
+
+func (f *fakeAdminStore) RevokeInvite(_ context.Context, _,
+	id string, now time.Time) (CreatorInvite, error) {
+	inv, ok := f.invites[id]
+	if !ok {
+		return CreatorInvite{}, ErrNotFound
+	}
+	if inv.RedeemedAt != nil {
+		return CreatorInvite{}, ErrConflict
+	}
+	if inv.RevokedAt == nil {
+		revoked := now
+		inv.RevokedAt = &revoked
+		f.audit = append(f.audit, "creator_invite_revoked")
+	}
+	copy := *inv
+	copy.statusAt(now)
+	return copy, nil
 }
 
 // --- handler fixture ---

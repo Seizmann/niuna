@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/Seizmann/niuna/apps/niuna-backend/internal/grants"
 	"github.com/Seizmann/niuna/apps/niuna-backend/internal/plan"
 )
 
@@ -22,8 +24,8 @@ type Context struct {
 	InstallationID       string // uuid
 	GitHubInstallationID int64
 	// Plan is the effective plan (internal/plan): "paid" while a
-	// star trial is active even when the stored billing plan is
-	// free. Model tier, Pro autonomy gates, the repository-limit
+	// star trial or Pro grant is active even when the stored
+	// billing plan is free. Model tier, Pro autonomy gates, the repository-limit
 	// comment, and the plan shown in comment footers all read it.
 	Plan               string
 	InstallationStatus string
@@ -199,9 +201,10 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 	var c Context
 	var customInstructions *string
 	var storedPlan string
-	var trialEndsAt *time.Time
+	var trialEndsAt, grantEndsAt *time.Time
 	err := s.pool.QueryRow(ctx, `
-		select i.id, i.github_installation_id, i.plan, i.trial_ends_at, i.status,
+		select i.id, i.github_installation_id, i.plan, i.trial_ends_at,
+		       i.grant_ends_at, i.status,
 		       r.id, r.github_repo_id, r.full_name, r.is_active, r.is_enabled,
 		       r.removed_at is not null, r.language, r.ignore_paths,
 		       r.custom_instructions,
@@ -211,7 +214,7 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 		where i.github_installation_id = $1 and r.github_repo_id = $2`,
 		githubInstallationID, githubRepoID).Scan(
 		&c.InstallationID, &c.GitHubInstallationID, &storedPlan, &trialEndsAt,
-		&c.InstallationStatus,
+		&grantEndsAt, &c.InstallationStatus,
 		&c.RepositoryID, &c.GitHubRepositoryID, &c.RepoFullName,
 		&c.RepoActive, &c.RepoEnabled,
 		&c.RepoRemoved, &c.Language, &c.IgnorePaths, &customInstructions,
@@ -222,7 +225,7 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 	if err != nil {
 		return Context{}, fmt.Errorf("load review context: %w", err)
 	}
-	c.Plan = plan.Effective(storedPlan, trialEndsAt, time.Now())
+	c.Plan = plan.Effective(storedPlan, trialEndsAt, grantEndsAt, time.Now())
 	if customInstructions != nil {
 		c.CustomInstructions = *customInstructions
 	}
@@ -410,7 +413,21 @@ func (s *DBStore) MarkCompleted(ctx context.Context, c Context, prNumber int, he
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit mark completed: %w", err)
 	}
+	s.checkReferralMilestone(ctx, c.InstallationID)
 	return nil
+}
+
+// checkReferralMilestone settles the referral milestone (if any)
+// after a usage completion. Best-effort by design: the review work
+// is already posted and counted, so a milestone failure must not
+// fail the job and risk duplicate output on retry. The milestone
+// stays open and the next completion retries it.
+func (s *DBStore) checkReferralMilestone(ctx context.Context, installationID string) {
+	if _, err := grants.CheckReferralMilestone(
+		ctx, s.pool, installationID, time.Now()); err != nil {
+		slog.Default().Warn("referral milestone check failed",
+			"installation_id", installationID, "error", err)
+	}
 }
 
 // MarkSkipped records a skipped review (closed/draft/bot PR, inactive
@@ -475,12 +492,14 @@ func (s *DBStore) ClaimUsage(ctx context.Context, c Context, prNumber int, usage
 
 	var storedPlan string
 	var cycleAnchor time.Time
-	var trialClaimedAt, trialEndsAt *time.Time
+	var trialClaimedAt, trialEndsAt, grantEndsAt *time.Time
 	if err := tx.QueryRow(ctx, `
-		select plan, cycle_started_at, trial_claimed_at, trial_ends_at
+		select plan, cycle_started_at, trial_claimed_at, trial_ends_at,
+		       grant_ends_at
 		from public.installations
 		where id = $1 for update`, c.InstallationID).Scan(
-		&storedPlan, &cycleAnchor, &trialClaimedAt, &trialEndsAt); err != nil {
+		&storedPlan, &cycleAnchor, &trialClaimedAt, &trialEndsAt,
+		&grantEndsAt); err != nil {
 		return UsageClaim{}, fmt.Errorf("lock installation for claim: %w", err)
 	}
 	// cycle_started_at stores the install/billing anchor; the current
@@ -491,7 +510,8 @@ func (s *DBStore) ClaimUsage(ctx context.Context, c Context, prNumber int, usage
 	// while the trial runs, trial usage excluded from the free count
 	// afterwards (see limits.go).
 	cycleStart, cycleEnd, effectivePlan, excludeTrial := UsageWindow(
-		storedPlan, trialClaimedAt, trialEndsAt, cycleAnchor, time.Now().UTC())
+		storedPlan, trialClaimedAt, trialEndsAt, grantEndsAt,
+		cycleAnchor, time.Now().UTC())
 	limit := ReviewLimit(effectivePlan)
 
 	var ownStatus string
@@ -596,6 +616,7 @@ func (s *DBStore) RecordUsage(ctx context.Context, c Context, prNumber int, usag
 		c.InstallationID, c.RepositoryID, usageKind, prNumber, deliveryID); err != nil {
 		return fmt.Errorf("record usage: %w", err)
 	}
+	s.checkReferralMilestone(ctx, c.InstallationID)
 	return nil
 }
 
@@ -652,7 +673,7 @@ func (s *DBStore) ReleaseUsageClaim(ctx context.Context, deliveryID, claimToken 
 // ErrUsageClaimLost and changes nothing. The model name is internal
 // metadata only, never public output.
 func (s *DBStore) FinalizeUsage(ctx context.Context, _ Context, _ int, _, deliveryID, modelName, claimToken string) error {
-	var status string
+	var status, installationID string
 	err := s.pool.QueryRow(ctx, `
 		update public.usage_events
 		set status = 'completed',
@@ -663,14 +684,16 @@ func (s *DBStore) FinalizeUsage(ctx context.Context, _ Context, _ int, _, delive
 		where github_delivery_id = $1
 		  and (status = 'completed'
 		       or (status = 'pending' and claim_token = $2))
-		returning status`,
-		deliveryID, claimToken, nullableString(modelName)).Scan(&status)
+		returning status, installation_id`,
+		deliveryID, claimToken, nullableString(modelName)).Scan(
+		&status, &installationID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrUsageClaimLost
 	}
 	if err != nil {
 		return fmt.Errorf("finalize command usage event: %w", err)
 	}
+	s.checkReferralMilestone(ctx, installationID)
 	return nil
 }
 

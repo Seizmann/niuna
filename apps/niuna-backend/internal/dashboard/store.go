@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -194,10 +195,20 @@ func (s *DBStore) ListUserInstallations(ctx context.Context, userID string) ([]I
 		  and i.owner_user_id is null`, userID); err != nil {
 		return nil, fmt.Errorf("reconcile installation owner: %w", err)
 	}
+	// Redeem a pending creator invite now that the personal
+	// installation mapping is reconciled (the sign-in-then-install
+	// flow). Best-effort: a redemption failure must not break the
+	// dashboard, and the pending pointer makes the next list or
+	// login retry it. Exactly-once lives in internal/grants.
+	if err := s.RedeemPendingInvite(ctx, userID); err != nil {
+		slog.Default().Warn("pending invite redemption failed",
+			"user_id", userID, "error", err)
+	}
 	rows, err := s.pool.Query(ctx, `
 		select i.id, i.github_installation_id, i.account_login,
 		       i.account_type, i.plan, i.status, ui.role,
 		       i.cycle_started_at, i.trial_claimed_at, i.trial_ends_at,
+		       i.grant_ends_at,
 		       (select count(*) from public.repositories r
 		        where r.installation_id = i.id
 		          and r.is_active and r.removed_at is null)
@@ -216,7 +227,7 @@ func (s *DBStore) ListUserInstallations(ctx context.Context, userID string) ([]I
 		if err := rows.Scan(&inst.ID, &inst.GitHubInstallationID,
 			&inst.AccountLogin, &inst.AccountType, &inst.Plan,
 			&inst.Status, &inst.Role, &inst.CycleStartedAt,
-			&inst.TrialClaimedAt, &inst.TrialEndsAt,
+			&inst.TrialClaimedAt, &inst.TrialEndsAt, &inst.GrantEndsAt,
 			&inst.ActiveRepositories); err != nil {
 			return nil, fmt.Errorf("scan user installation: %w", err)
 		}
@@ -255,9 +266,22 @@ func (s *DBStore) UsageCount(ctx context.Context, installationID string,
 // ClaimTrial atomically claims the one-time star trial. The
 // conditional update is the race guard: concurrent claims, a claim
 // racing a Polar purchase, and repeat claims all update zero rows.
+// The trial pro_grants row lands in the same transaction and
+// grant_ends_at becomes max(existing grant end, trial end), so a
+// trial claimed during an admin gift never shortens Pro. The trial
+// grant itself spans exactly [claimed_at, trial_ends_at) — unlike
+// gifts/rewards it does not stack past the trial window, whose
+// usage rules are fixed (review.UsageWindow).
 func (s *DBStore) ClaimTrial(ctx context.Context, installationID string) (
 	claimedAt, endsAt time.Time, claimed bool, err error) {
-	err = s.pool.QueryRow(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return time.Time{}, time.Time{}, false,
+			fmt.Errorf("begin claim star trial: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	err = tx.QueryRow(ctx, `
 		update public.installations
 		set trial_claimed_at = now(),
 		    trial_ends_at = now() + interval '7 days'
@@ -270,6 +294,26 @@ func (s *DBStore) ClaimTrial(ctx context.Context, installationID string) (
 	if err != nil {
 		return time.Time{}, time.Time{}, false,
 			fmt.Errorf("claim star trial: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into public.pro_grants
+		  (installation_id, grant_source, starts_at, ends_at, reason)
+		values ($1, 'trial', $2, $3, 'Star trial')`,
+		installationID, claimedAt, endsAt); err != nil {
+		return time.Time{}, time.Time{}, false,
+			fmt.Errorf("insert trial grant: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		update public.installations
+		set grant_ends_at = greatest(
+		      coalesce(grant_ends_at, $2::timestamptz), $2::timestamptz)
+		where id = $1`, installationID, endsAt); err != nil {
+		return time.Time{}, time.Time{}, false,
+			fmt.Errorf("update grant_ends_at for trial: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return time.Time{}, time.Time{}, false,
+			fmt.Errorf("commit claim star trial: %w", err)
 	}
 	return claimedAt, endsAt, true, nil
 }
@@ -367,16 +411,16 @@ func (s *DBStore) PatchRepository(ctx context.Context, userID, repositoryID stri
 	// cannot race past the free limit. The schema trigger is the
 	// backstop.
 	var installationID, storedPlan string
-	var trialEndsAt *time.Time
+	var trialEndsAt, grantEndsAt *time.Time
 	err = tx.QueryRow(ctx, `
-		select i.id, i.plan, i.trial_ends_at
+		select i.id, i.plan, i.trial_ends_at, i.grant_ends_at
 		from public.repositories r
 		join public.installations i on i.id = r.installation_id
 		join public.user_installations ui
 		  on ui.installation_id = i.id and ui.user_id = $1
 		where r.id = $2 and r.removed_at is null
 		for update of i`, userID, repositoryID).Scan(
-		&installationID, &storedPlan, &trialEndsAt)
+		&installationID, &storedPlan, &trialEndsAt, &grantEndsAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Repository{}, ErrNotFound
 	}
@@ -384,8 +428,10 @@ func (s *DBStore) PatchRepository(ctx context.Context, userID, repositoryID stri
 		return Repository{}, fmt.Errorf("load repository for patch: %w", err)
 	}
 	// Active-slot and Pro-toggle gates read the effective plan: an
-	// active star trial is Pro. The audit row below records it too.
-	effectivePlan := plan.Effective(storedPlan, trialEndsAt, time.Now())
+	// active star trial or Pro grant is Pro. The audit row below
+	// records it too.
+	effectivePlan := plan.Effective(storedPlan, trialEndsAt, grantEndsAt,
+		time.Now())
 
 	current, err := scanRepository(tx.QueryRow(ctx, `
 		select `+repositoryColumns+`

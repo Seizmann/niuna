@@ -78,6 +78,17 @@ func (h *handler) authStart(w http.ResponseWriter, r *http.Request) {
 	}
 	h.setAuthCookie(w, stateCookieName, state, 10*time.Minute)
 	h.setAuthCookie(w, returnCookieName, returnTo, 10*time.Minute)
+	// Referral / creator-invite attribution codes ride the same
+	// short-lived cookie channel as state/return_to. Invalid
+	// shapes are dropped here; validity (known code, not self,
+	// not expired/redeemed) is decided at the callback, and a bad
+	// code never blocks sign-in.
+	if ref := normalizeReferralCode(r.URL.Query().Get("ref")); ref != "" {
+		h.setAuthCookie(w, refCookieName, ref, 10*time.Minute)
+	}
+	if invite := normalizeInviteCode(r.URL.Query().Get("invite")); invite != "" {
+		h.setAuthCookie(w, inviteCookieName, invite, 10*time.Minute)
+	}
 
 	authorize := authorizeURL + "?" + url.Values{
 		"client_id":    {h.clientID},
@@ -103,6 +114,8 @@ func (h *handler) authCallback(w http.ResponseWriter, r *http.Request) {
 	// State cookies are single-use whatever happens next.
 	h.clearAuthCookie(w, stateCookieName)
 	h.clearAuthCookie(w, returnCookieName)
+	h.clearAuthCookie(w, refCookieName)
+	h.clearAuthCookie(w, inviteCookieName)
 
 	fail := func(code string) {
 		target := h.webBaseURL + "/dashboard?auth_error=" + url.QueryEscape(code)
@@ -164,9 +177,33 @@ func (h *handler) authCallback(w http.ResponseWriter, r *http.Request) {
 		fail("account_not_active")
 		return
 	}
+	// Referral/invite attribution (2026-12-26): best-effort, a
+	// bad or stale code never fails sign-in. The store decides
+	// validity (unknown/self/already-referred/already-active
+	// referrals and dead invites are silent no-ops).
+	if cookie, err := r.Cookie(refCookieName); err == nil {
+		if ref := normalizeReferralCode(cookie.Value); ref != "" {
+			if err := h.store.AttributeReferral(ctx, user.ID, ref); err != nil {
+				h.logger.Warn("referral attribution failed", "error", err)
+			}
+		}
+	}
+	if cookie, err := r.Cookie(inviteCookieName); err == nil {
+		if invite := normalizeInviteCode(cookie.Value); invite != "" {
+			if err := h.store.SetPendingInvite(ctx, user.ID, invite); err != nil {
+				h.logger.Warn("set pending invite failed", "error", err)
+			}
+		}
+	}
 	if err := h.store.RefreshUserInstallations(ctx, user, installs); err != nil {
 		h.writeInternal(w, "refresh user installations at login", err)
 		return
+	}
+	// Redeem a pending invite immediately when the user already
+	// has a personal installation; otherwise it stays pending
+	// until the dashboard reconcile sees one.
+	if err := h.store.RedeemPendingInvite(ctx, user.ID); err != nil {
+		h.logger.Warn("pending invite redemption failed", "error", err)
 	}
 
 	sessionToken, err := randomToken()
@@ -209,6 +246,10 @@ func (h *handler) me(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.writeInternal(w, "list installations for /me", err)
 		return
+	}
+	now := h.now()
+	for i := range installations {
+		installations[i].EffectivePlan = installations[i].EffectivePlanAt(now)
 	}
 	body := map[string]any{
 		"user":          user,
