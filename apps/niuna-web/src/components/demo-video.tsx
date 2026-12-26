@@ -16,7 +16,12 @@ export function DemoVideo() {
     const video = videoRef.current;
     if (!video) return;
     if (video.paused) {
-      void video.play();
+      video.play().catch(() => {
+        // Play can reject (e.g. interrupted by a quick pause tap, or the
+        // source fails to load). The onPlay/onPause handlers keep `playing`
+        // accurate; catch here so the rejection is never unhandled.
+        setPlaying(false);
+      });
     } else {
       video.pause();
     }
