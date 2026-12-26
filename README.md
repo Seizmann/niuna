@@ -40,6 +40,8 @@
   findings; merge also needs passing CI and an approval. Branch protection
   is never bypassed.
 - **Your code is never stored.** Metadata only — see [Privacy](#-privacy).
+- **Security issues stay private.** Report vulnerabilities through
+  [SECURITY.md](SECURITY.md), never a public issue.
 - **Free to start:** 2 repositories, 50 reviews/month, no card. Pro is a
   flat $9/month per installation for unlimited repositories and 500
   reviews — see [Plans](#-plans).
