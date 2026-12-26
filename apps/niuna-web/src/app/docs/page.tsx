@@ -26,14 +26,16 @@ export default function DocsPage() {
         <ol>
           <li>
             <p>
-              <a href={GITHUB_APP_URL}>Install the RexiO Niuna GitHub App</a> on your account or
-              organization and pick the repositories it should review.
+              Create your free account: sign in to the <a href="/dashboard">dashboard</a> with
+              GitHub. A website account is required — installing the app alone does not start
+              reviews.
             </p>
           </li>
           <li>
             <p>
-              Sign in to the <a href="/dashboard">dashboard</a> with GitHub to see your
-              installations, usage, and per-repository settings.
+              <a href={GITHUB_APP_URL}>Install the RexiO Niuna GitHub App</a> on your account or
+              organization and pick the repositories it should review. The installation links to
+              your account automatically; for an organization, any member signing in links it.
             </p>
           </li>
           <li>

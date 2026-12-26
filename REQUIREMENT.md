@@ -20,6 +20,15 @@ Markers used in this document:
   GitHub organization. Expected bot identity: `rexio-niuna[bot]`.
 - **DECISION** Anyone can use it. A public website lets people sign in
   and add the bot to their GitHub account or organization.
+- **DECISION** (Sijan, 2026-12-26) A free website account is
+  required. Installing the GitHub App alone does not start Niuna:
+  an installation with no linked website account (no
+  `user_installations` row) gets no reviews, commands, or fixes
+  and consumes no quota; Niuna posts one animated signup notice
+  per PR pointing to niuna.rexio.pro. Any linked account counts,
+  so an organization installation is linked once any member signs
+  in. The landing primary CTA is account-first ("Get Started"
+  signed out, "Dashboard" signed in).
 - **DECISION** Target audience: global developers directly.
 - **DECISION** (Sijan, 2026-12-25; supersedes the 2026-12-24
   comment-only scope) Scope is PR review plus comment commands, plus

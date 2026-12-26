@@ -142,7 +142,7 @@ func (e *Engine) HandleCommand(ctx context.Context, job jobs.Job) error {
 		return err
 	}
 	repoLimited := repoLimitEligible(rctx)
-	if !repoLimited && (rctx.InstallationStatus != "active" || rctx.RepoRemoved ||
+	if !repoLimited && !rctx.AccountUnlinked && (rctx.InstallationStatus != "active" || rctx.RepoRemoved ||
 		!rctx.RepoActive || !rctx.RepoEnabled) {
 		log.Info("command skipped: installation or repository inactive",
 			"installation_status", rctx.InstallationStatus)
@@ -180,6 +180,20 @@ func (e *Engine) HandleCommand(ctx context.Context, job jobs.Job) error {
 	if !authorized {
 		log.Info("command ignored: unauthorized commander")
 		return nil
+	}
+	if rctx.AccountUnlinked {
+		// Account-required gate: explain once per PR instead of
+		// running the command. No usage is counted. Suspended
+		// installations and removed/disabled repositories stay
+		// silent, matching every other command path.
+		if rctx.InstallationStatus != "active" || rctx.RepoRemoved ||
+			!rctx.RepoEnabled {
+			return nil
+		}
+		if pr.State != "open" {
+			return nil
+		}
+		return e.postSignupNotice(ctx, rctx, payload)
 	}
 	if repoLimited {
 		// Beyond the free plan's active repositories: explain once

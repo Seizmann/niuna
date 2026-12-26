@@ -126,7 +126,7 @@ func (w *Worker) tryClaim(ctx context.Context, sem chan struct{}, wg *sync.WaitG
 func (w *Worker) handlerTypes() []string {
 	types := make([]string, 0, len(w.handlers))
 	for _, typ := range []string{TypeAutoReview, TypeIncrementalReview, TypeCommand, TypeLimitComment,
-		TypeAutonomyFix, TypeAutonomyMerge} {
+		TypeAutonomyFix, TypeAutonomyMerge, TypeSignupNotice} {
 		if _, ok := w.handlers[typ]; ok {
 			types = append(types, typ)
 		}

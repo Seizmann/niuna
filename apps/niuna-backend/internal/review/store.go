@@ -29,6 +29,11 @@ type Context struct {
 	// comment, and the plan shown in comment footers all read it.
 	Plan               string
 	InstallationStatus string
+	// AccountUnlinked is true when no website account is linked to
+	// this installation (account-required gate, 2026-12-26): Niuna
+	// does no review/command/fix work and posts one signup notice.
+	// The zero value means linked, matching test fixtures.
+	AccountUnlinked    bool
 	RepositoryID       string // uuid
 	GitHubRepositoryID int64
 	RepoFullName       string
@@ -208,7 +213,9 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 		       r.id, r.github_repo_id, r.full_name, r.is_active, r.is_enabled,
 		       r.removed_at is not null, r.language, r.ignore_paths,
 		       r.custom_instructions,
-		       r.auto_fix, r.auto_approve, r.auto_merge
+		       r.auto_fix, r.auto_approve, r.auto_merge,
+		       not exists (select 1 from public.user_installations ui
+		                   where ui.installation_id = i.id)
 		from public.installations i
 		join public.repositories r on r.installation_id = i.id
 		where i.github_installation_id = $1 and r.github_repo_id = $2`,
@@ -218,7 +225,7 @@ func (s *DBStore) LoadContext(ctx context.Context, githubInstallationID, githubR
 		&c.RepositoryID, &c.GitHubRepositoryID, &c.RepoFullName,
 		&c.RepoActive, &c.RepoEnabled,
 		&c.RepoRemoved, &c.Language, &c.IgnorePaths, &customInstructions,
-		&c.AutoFix, &c.AutoApprove, &c.AutoMerge)
+		&c.AutoFix, &c.AutoApprove, &c.AutoMerge, &c.AccountUnlinked)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Context{}, ErrUnknownContext
 	}
