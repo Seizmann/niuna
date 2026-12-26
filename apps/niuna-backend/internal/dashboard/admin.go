@@ -61,9 +61,13 @@ type AdminInstallation struct {
 	EffectivePlan string `json:"effective_plan"`
 	Status        string `json:"status"`
 	// Star trial state (null/false when never claimed).
-	TrialClaimedAt     *time.Time `json:"trial_claimed_at"`
-	TrialEndsAt        *time.Time `json:"trial_ends_at"`
-	TrialActive        bool       `json:"trial_active"`
+	TrialClaimedAt *time.Time `json:"trial_claimed_at"`
+	TrialEndsAt    *time.Time `json:"trial_ends_at"`
+	TrialActive    bool       `json:"trial_active"`
+	// Pro-grant state: max non-revoked grant end and whether it
+	// is currently covering the installation.
+	GrantEndsAt        *time.Time `json:"grant_ends_at"`
+	GrantActive        bool       `json:"grant_active"`
 	OwnerUserID        *string    `json:"owner_user_id"`
 	ActiveRepositories int        `json:"active_repositories"`
 	TotalRepositories  int        `json:"total_repositories"`
@@ -167,13 +171,16 @@ type AdminOverview struct {
 		Today      int `json:"today"`
 		Last30Days int `json:"last_30_days"`
 	} `json:"reviews"`
-	// Plans is the effective-plan mix (active star trials count
-	// as paid); ActiveTrials breaks the trial share out.
+	// Plans is the effective-plan mix (active star trials and
+	// Pro grants count as paid); ActiveTrials and ActiveGrants
+	// break those shares out. ActiveGrants counts installations
+	// currently covered by a grant (grant_ends_at > now).
 	Plans struct {
 		Free int `json:"free"`
 		Paid int `json:"paid"`
 	} `json:"plans"`
 	ActiveTrials   int                 `json:"active_trials"`
+	ActiveGrants   int                 `json:"active_grants"`
 	ReviewsSeries  []ReviewsDay        `json:"reviews_series"`
 	RecentActivity []AuditEntry        `json:"recent_activity"`
 	RecentReviews  []AdminRecentReview `json:"recent_reviews"`
@@ -255,6 +262,16 @@ type AdminStore interface {
 	ListUsers(ctx context.Context, f AdminListFilter) ([]AdminUser, int, error)
 	SetUserBlocked(ctx context.Context, actorID, id string, blocked bool) (AdminUser, error)
 	BillingSummary(ctx context.Context, now time.Time) (AdminBilling, error)
+	// Pro grants + creator invites (grants.go / grants_store.go).
+	// GiftInstallation stacks days onto grant_ends_at;
+	// RevokeInstallationGift revokes active admin gifts only.
+	GiftInstallation(ctx context.Context, actorID, id string, days int, reason string, now time.Time) (AdminInstallation, ProGrant, error)
+	RevokeInstallationGift(ctx context.Context, actorID, id, reason string, now time.Time) (AdminInstallation, int, error)
+	ListInvites(ctx context.Context, now time.Time) ([]CreatorInvite, error)
+	// CreateInvite stores only the code hash; ErrConflict on a
+	// hash collision so the handler can regenerate.
+	CreateInvite(ctx context.Context, actorID, label, codeHash string, expiresAt, now time.Time) (CreatorInvite, error)
+	RevokeInvite(ctx context.Context, actorID, id string, now time.Time) (CreatorInvite, error)
 	// LLM models (admin_models.go).
 	ListModels(ctx context.Context) ([]AdminModel, error)
 	CreateModel(ctx context.Context, actorID string, in ModelInput) (AdminModel, error)
@@ -343,6 +360,11 @@ func (h *handler) registerAdminRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/admin/installations/{id}", guarded(h.adminInstallationDetail))
 	mux.Handle("POST /api/v1/admin/installations/{id}/block", guardedCSRF(h.adminBlockInstallation(true)))
 	mux.Handle("POST /api/v1/admin/installations/{id}/unblock", guardedCSRF(h.adminBlockInstallation(false)))
+	mux.Handle("POST /api/v1/admin/installations/{id}/gift", guardedCSRF(h.adminGiftInstallation))
+	mux.Handle("POST /api/v1/admin/installations/{id}/gift/revoke", guardedCSRF(h.adminRevokeGift))
+	mux.Handle("GET /api/v1/admin/invites", guarded(h.adminListInvites))
+	mux.Handle("POST /api/v1/admin/invites", guardedCSRF(h.adminCreateInvite))
+	mux.Handle("POST /api/v1/admin/invites/{id}/revoke", guardedCSRF(h.adminRevokeInvite))
 	mux.Handle("GET /api/v1/admin/users", guarded(h.adminUsers))
 	mux.Handle("POST /api/v1/admin/users/{id}/block", guardedCSRF(h.adminBlockUser(true)))
 	mux.Handle("POST /api/v1/admin/users/{id}/unblock", guardedCSRF(h.adminBlockUser(false)))
@@ -359,7 +381,7 @@ func (h *handler) registerAdminRoutes(mux *http.ServeMux) {
 }
 
 var adminPathPattern = regexp.MustCompile(
-	`^/api/v1/admin/(installations|users|models|llm-models)/[^/]+(/block|/unblock)?$`)
+	`^/api/v1/admin/(installations|users|models|llm-models|invites)/[^/]+(/block|/unblock|/gift|/gift/revoke|/revoke)?$`)
 
 func (h *handler) adminMe(w http.ResponseWriter, r *http.Request) {
 	session := adminFrom(r.Context())
@@ -494,7 +516,7 @@ func (h *handler) adminInstallationDetail(w http.ResponseWriter, r *http.Request
 	}
 	start, end, effective, _ := review.UsageWindow(
 		detail.Installation.Plan, detail.Installation.TrialClaimedAt,
-		detail.Installation.TrialEndsAt,
+		detail.Installation.TrialEndsAt, detail.Installation.GrantEndsAt,
 		detail.Installation.CycleStartedAt, now)
 	detail.Usage = AdminUsage{
 		Used:       detail.UsageCurrentCycle,

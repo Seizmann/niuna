@@ -49,9 +49,20 @@ func ReviewLimit(plan string) int {
 //     including in the cycle the trial started in and after expiry.
 //     A stored-paid installation that once trialled keeps the same
 //     exclusion; it only ever widens quota, never narrows it.
-func UsageWindow(stored string, trialClaimedAt, trialEndsAt *time.Time,
+//
+// Pro-grant rules (owner decisions 2026-12-26): an active grant
+// (referral reward, admin gift, creator invite) makes the effective
+// plan paid with the 500 limit, but the counting window stays the
+// monthly anchored cycle — a grant never moves the cycle anchor or
+// resets the window, so usage earlier in the cycle still counts and
+// there is no window-reset exploit. The trial window above still
+// wins while the trial itself runs (a grant stacked during the
+// trial extends grant_ends_at past trial_ends_at and takes over on
+// the monthly window when the trial ends).
+func UsageWindow(stored string, trialClaimedAt, trialEndsAt,
+	grantEndsAt *time.Time,
 	cycleAnchor, now time.Time) (start, end time.Time, effective string, excludeTrial bool) {
-	effective = plan.Effective(stored, trialEndsAt, now)
+	effective = plan.Effective(stored, trialEndsAt, grantEndsAt, now)
 	if trialClaimedAt != nil && plan.TrialActive(trialEndsAt, now) {
 		return trialClaimedAt.UTC(), trialEndsAt.UTC(), effective, false
 	}

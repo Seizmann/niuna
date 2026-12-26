@@ -55,7 +55,8 @@ func (h *handler) resolveInstallation(w http.ResponseWriter, r *http.Request) (*
 func (h *handler) usagePayload(r *http.Request, installation *Installation) (map[string]any, error) {
 	start, end, effective, excludeTrial := review.UsageWindow(
 		installation.Plan, installation.TrialClaimedAt,
-		installation.TrialEndsAt, installation.CycleStartedAt, h.now().UTC())
+		installation.TrialEndsAt, installation.GrantEndsAt,
+		installation.CycleStartedAt, h.now().UTC())
 	var excludeStart, excludeEnd *time.Time
 	if excludeTrial {
 		excludeStart, excludeEnd = installation.TrialClaimedAt, installation.TrialEndsAt
@@ -96,6 +97,7 @@ func (h *handler) overview(w http.ResponseWriter, r *http.Request) {
 			"plan":           nil,
 			"effective_plan": nil,
 			"trial":          nil,
+			"grant":          nil,
 			"usage":          nil,
 			"repositories":   map[string]any{"active": 0, "limit": nil, "total": 0},
 			"recent_reviews": []RecentReview{},
@@ -127,6 +129,7 @@ func (h *handler) overview(w http.ResponseWriter, r *http.Request) {
 		"plan":           installation.Plan,
 		"effective_plan": installation.EffectivePlanAt(now),
 		"trial":          installation.TrialAt(now),
+		"grant":          installation.GrantAt(now),
 		"usage":          usage,
 		"repositories": map[string]any{
 			"active": active,
@@ -324,6 +327,7 @@ func (h *handler) billing(w http.ResponseWriter, r *http.Request) {
 			"plan":                     nil,
 			"effective_plan":           nil,
 			"trial":                    nil,
+			"grant":                    nil,
 			"usage":                    nil,
 			"subscription":             nil,
 			"polar_checkout_available": false,
@@ -348,6 +352,7 @@ func (h *handler) billing(w http.ResponseWriter, r *http.Request) {
 		"plan":                     installation.Plan,
 		"effective_plan":           installation.EffectivePlanAt(now),
 		"trial":                    installation.TrialAt(now),
+		"grant":                    installation.GrantAt(now),
 		"usage":                    usage,
 		"subscription":             subscription,
 		"polar_checkout_available": h.billingConfigured(),
@@ -395,8 +400,8 @@ func (h *handler) billingCheckout(w http.ResponseWriter, r *http.Request) {
 			"install RexiO Niuna on GitHub first")
 		return
 	}
-	// Stored plan only: a star-trial user (effective paid, stored
-	// free) may still buy Pro.
+	// Stored plan only: a star-trial or grant user (effective
+	// paid, stored free) may still buy Pro.
 	if installation.Plan == "paid" {
 		writeError(w, http.StatusConflict, "already_paid",
 			"Pro is already active on this installation")

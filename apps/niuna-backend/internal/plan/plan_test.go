@@ -26,7 +26,7 @@ func TestEffective(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Effective(tc.stored, tc.ends, now); got != tc.want {
+			if got := Effective(tc.stored, tc.ends, nil, now); got != tc.want {
 				t.Fatalf("Effective(%q, %v) = %q, want %q", tc.stored, tc.ends, got, tc.want)
 			}
 		})
@@ -59,5 +59,54 @@ func TestTrialActiveAndDaysLeft(t *testing.T) {
 				t.Fatalf("DaysLeft = %d, want %d", got, tc.days)
 			}
 		})
+	}
+}
+
+func TestEffectiveWithGrants(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name   string
+		stored string
+		trial  *time.Time
+		grant  *time.Time
+		want   string
+	}{
+		{"free, active grant", "free", nil, ptr(now.Add(30 * 24 * time.Hour)), "paid"},
+		{"free, grant ends exactly now", "free", nil, ptr(now), "free"},
+		{"free, expired grant", "free", nil, ptr(now.Add(-time.Second)), "free"},
+		{"free, expired trial, active grant", "free",
+			ptr(now.Add(-time.Hour)), ptr(now.Add(time.Hour)), "paid"},
+		{"free, active trial, expired grant", "free",
+			ptr(now.Add(time.Hour)), ptr(now.Add(-time.Hour)), "paid"},
+		{"unknown stored, active grant", "enterprise", nil,
+			ptr(now.Add(time.Hour)), "paid"},
+		{"stored paid, expired grant", "paid", nil,
+			ptr(now.Add(-time.Hour)), "paid"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Effective(tc.stored, tc.trial, tc.grant, now); got != tc.want {
+				t.Fatalf("Effective(%q, %v, %v) = %q, want %q",
+					tc.stored, tc.trial, tc.grant, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGrantActiveAndLaterEndsAt(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	if GrantActive(nil, now) || GrantActive(ptr(now), now) ||
+		!GrantActive(ptr(now.Add(time.Second)), now) {
+		t.Fatal("GrantActive boundary wrong")
+	}
+	early := ptr(now.Add(time.Hour))
+	late := ptr(now.Add(48 * time.Hour))
+	if LaterEndsAt(nil, nil) != nil || LaterEndsAt(early, nil) != early ||
+		LaterEndsAt(nil, late) != late || LaterEndsAt(early, late) != late ||
+		LaterEndsAt(late, early) != late {
+		t.Fatal("LaterEndsAt wrong")
+	}
+	if DaysLeft(late, now) != 2 || DaysLeft(nil, now) != 0 {
+		t.Fatal("DaysLeft wrong for grant ends")
 	}
 }

@@ -60,7 +60,7 @@ internal/buildinfo/ version/commit injected at build time
 | `GET /readyz` | Readiness. `200` when the database answers, `503` when `DATABASE_URL` is unset (`not_configured`) or unreachable. |
 | `GET /api/v1/meta` | Service name, version, commit, environment, whether the GitHub App and dashboard sign-in (`auth_configured`) are configured. |
 | `POST /webhooks/github` | GitHub App webhook receiver. HMAC-verified; `503 not_configured` until `GITHUB_WEBHOOK_SECRET` is set. |
-| `GET /api/v1/auth/github/start` | Starts GitHub sign-in (state cookie + redirect to GitHub). `503 not_configured` until the OAuth client credentials are set. |
+| `GET /api/v1/auth/github/start` | Starts GitHub sign-in (state cookie + redirect to GitHub). Optional `ref` / `invite` attribution codes ride short-lived cookies to the callback. `503 not_configured` until the OAuth client credentials are set. |
 | `GET /api/v1/auth/github/callback` | GitHub user-authorization callback; creates the session and redirects to the dashboard. |
 | `POST /api/v1/auth/logout` | Deletes the session and clears the cookie. Session + CSRF header required. |
 | `GET /api/v1/me` | Signed-in user and their installations. |
@@ -72,6 +72,7 @@ internal/buildinfo/ version/commit injected at build time
 | `POST /api/v1/billing/portal` | Open the Polar customer portal for the installation; returns `portal_url`. Session + CSRF. |
 | `POST /webhooks/polar` | Polar billing webhook. Standard Webhooks signature-verified; idempotent on `webhook-id`. |
 | `GET /api/v1/dashboard/settings` | Signed-in user and installations with active-repository counts. |
+| `GET /api/v1/dashboard/referral` | Referral code/link, referred + milestone counts, reward days this month vs the 30-day cap, referred users with review counts. |
 | `GET /api/v1/admin/me` | Admin identity, `totp_enabled`, session elevation. Admin only; no elevation needed. |
 | `GET /api/v1/admin/totp/status` | TOTP enabled/elevated state and remaining recovery codes. |
 | `POST /api/v1/admin/totp/enroll` | Start TOTP enrollment; returns `secret` + `otpauth_uri` once. Session + CSRF. |
@@ -80,6 +81,11 @@ internal/buildinfo/ version/commit injected at build time
 | `GET /api/v1/admin/installations` | Searchable/filterable/paginated installation list (`q`, `plan`, `status`, `page`, `page_size`). |
 | `GET /api/v1/admin/installations/{id}` | Installation detail: repositories, cycle usage, subscription. |
 | `POST /api/v1/admin/installations/{id}/block` / `unblock` | Block (stops reviews, cancels queued jobs) or unblock an installation. |
+| `POST /api/v1/admin/installations/{id}/gift` | Stack Pro days (`{days 1..3650, reason}`) onto an installation. Audit-logged. |
+| `POST /api/v1/admin/installations/{id}/gift/revoke` | Revoke active admin gifts (`{reason}`); trial/referral/invite grants keep running. Audit-logged. |
+| `GET /api/v1/admin/invites` | Creator invites with derived status. Codes/hashes never listed. |
+| `POST /api/v1/admin/invites` | Mint a single-use creator invite (`{label, expires_in_days=14}`); code + link returned once, hash stored. |
+| `POST /api/v1/admin/invites/{id}/revoke` | Revoke an unredeemed invite; redeemed invites answer `409`. |
 | `GET /api/v1/admin/users` | Searchable/filterable/paginated user list (`q`, `status`, `page`, `page_size`). |
 | `POST /api/v1/admin/users/{id}/block` / `unblock` | Block (deletes sessions; sign-in rejected) or unblock a user. |
 | `GET /api/v1/admin/billing` | Subscription counts, MRR, recent orders, Polar fee/payout estimates (USD cents). |

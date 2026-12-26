@@ -85,16 +85,20 @@ func (s *AdminDBStore) Overview(ctx context.Context, now time.Time) (AdminOvervi
 		       count(*) filter (where status = 'uninstalled'),
 		       count(*) filter (where status <> 'uninstalled'
 		         and plan = 'free'
-		         and (trial_ends_at is null or trial_ends_at <= $1)),
+		         and (trial_ends_at is null or trial_ends_at <= $1)
+		         and (grant_ends_at is null or grant_ends_at <= $1)),
 		       count(*) filter (where status <> 'uninstalled'
-		         and (plan = 'paid' or trial_ends_at > $1)),
+		         and (plan = 'paid' or trial_ends_at > $1
+		              or grant_ends_at > $1)),
 		       count(*) filter (where status <> 'uninstalled'
-		         and trial_ends_at > $1)
+		         and trial_ends_at > $1),
+		       count(*) filter (where status <> 'uninstalled'
+		         and grant_ends_at > $1)
 		from public.installations`, now).Scan(
 		&o.Installations.Total, &o.Installations.Active,
 		&o.Installations.Blocked, &o.Installations.Suspended,
 		&o.Installations.Uninstalled, &o.Plans.Free, &o.Plans.Paid,
-		&o.ActiveTrials)
+		&o.ActiveTrials, &o.ActiveGrants)
 	if err != nil {
 		return o, fmt.Errorf("overview installations: %w", err)
 	}
@@ -240,7 +244,7 @@ func escapeLike(term string) string {
 const adminInstallationColumns = `
 	i.id, i.github_installation_id, i.account_login, i.account_type,
 	i.plan, i.status, i.owner_user_id,
-	i.trial_claimed_at, i.trial_ends_at,
+	i.trial_claimed_at, i.trial_ends_at, i.grant_ends_at,
 	(select count(*) from public.repositories r
 	 where r.installation_id = i.id and r.is_active
 	   and r.removed_at is null),
@@ -257,14 +261,17 @@ func scanAdminInstallation(row pgx.Row) (AdminInstallation, error) {
 	err := row.Scan(&inst.ID, &inst.GitHubInstallationID,
 		&inst.AccountLogin, &inst.AccountType, &inst.Plan, &inst.Status,
 		&inst.OwnerUserID, &inst.TrialClaimedAt, &inst.TrialEndsAt,
+		&inst.GrantEndsAt,
 		&inst.ActiveRepositories,
 		&inst.TotalRepositories, &inst.ReviewsLast30Days,
 		&inst.CycleStartedAt, &inst.InstalledAt, &inst.UninstalledAt,
 		&inst.CreatedAt, &inst.UpdatedAt)
 	if err == nil {
 		now := time.Now()
-		inst.EffectivePlan = plan.Effective(inst.Plan, inst.TrialEndsAt, now)
+		inst.EffectivePlan = plan.Effective(inst.Plan, inst.TrialEndsAt,
+			inst.GrantEndsAt, now)
 		inst.TrialActive = plan.TrialActive(inst.TrialEndsAt, now)
+		inst.GrantActive = plan.GrantActive(inst.GrantEndsAt, now)
 	}
 	return inst, err
 }
@@ -290,11 +297,12 @@ func (s *AdminDBStore) ListInstallations(ctx context.Context, f AdminListFilter)
 	}
 	switch f.Plan {
 	case "paid":
-		// Effective plan: stored paid or an active star trial.
-		where = append(where, "(i.plan = 'paid' or i.trial_ends_at > now())")
+		// Effective plan: stored paid, active star trial, or
+		// active Pro grant.
+		where = append(where, "(i.plan = 'paid' or i.trial_ends_at > now() or i.grant_ends_at > now())")
 	case "free":
 		where = append(where,
-			"(i.plan = 'free' and (i.trial_ends_at is null or i.trial_ends_at <= now()))")
+			"(i.plan = 'free' and (i.trial_ends_at is null or i.trial_ends_at <= now()) and (i.grant_ends_at is null or i.grant_ends_at <= now()))")
 	}
 	if f.Status != "" {
 		add("i.status = $%d", f.Status)
@@ -373,7 +381,7 @@ func (s *AdminDBStore) InstallationDetail(ctx context.Context, id string, now ti
 
 	start, end, _, excludeTrial := review.UsageWindow(
 		inst.Plan, inst.TrialClaimedAt, inst.TrialEndsAt,
-		inst.CycleStartedAt, now)
+		inst.GrantEndsAt, inst.CycleStartedAt, now)
 	var excludeStart, excludeEnd *time.Time
 	if excludeTrial {
 		excludeStart, excludeEnd = inst.TrialClaimedAt, inst.TrialEndsAt
