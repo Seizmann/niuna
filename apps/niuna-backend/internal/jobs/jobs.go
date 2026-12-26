@@ -31,6 +31,10 @@ const (
 	// checks or approvals change.
 	TypeAutonomyFix   = "autonomy_fix"
 	TypeAutonomyMerge = "autonomy_merge"
+	// Account-required gate (owner decision, 2026-12-26): one signup
+	// notice comment per PR for installations not linked to a website
+	// account. Never counts usage.
+	TypeSignupNotice = "signup_notice"
 )
 
 // MaxPayloadBytes mirrors the schema cap: pg_column_size(payload) <= 8192.
@@ -73,7 +77,7 @@ type EnqueueParams struct {
 func ValidType(t string) bool {
 	switch t {
 	case TypeAutoReview, TypeIncrementalReview, TypeCommand, TypeLimitComment,
-		TypeAutonomyFix, TypeAutonomyMerge:
+		TypeAutonomyFix, TypeAutonomyMerge, TypeSignupNotice:
 		return true
 	}
 	return false

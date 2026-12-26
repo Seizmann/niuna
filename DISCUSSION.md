@@ -296,3 +296,12 @@ Can be defaults in REQUIREMENT.md, confirm later:
     user's earliest active personal installation (login or
     dashboard reconcile). Dead codes never break sign-in.
     (2026-12-26)
+67. **Account-required gate**: installing the GitHub App alone
+    does not start Niuna. An installation with no linked website
+    account (no `user_installations` row) gets no reviews,
+    commands, or fixes and consumes no quota; Niuna posts one
+    animated signup notice per PR pointing to niuna.rexio.pro.
+    Any linked account counts, so an organization installation is
+    linked once any member signs in. Landing primary CTA is
+    account-first: "Get Started" signed out, "Dashboard" signed
+    in. (2026-12-26)

@@ -3,6 +3,7 @@ import Link from "next/link";
 
 import { SiteFooter, SiteNav } from "@/components/site-chrome";
 import { Hero } from "@/components/hero";
+import { PrimaryCta } from "@/components/primary-cta";
 import {
   ArrowIcon,
   BanIcon,
@@ -11,7 +12,6 @@ import {
   CheckIcon,
   DownloadIcon,
   FilterIcon,
-  GithubIcon,
   GlobeIcon,
   HelpIcon,
   LayersIcon,
@@ -24,7 +24,7 @@ import {
 import { JsonLd } from "@/components/json-ld";
 import { Reveal } from "@/components/reveal";
 import { homeJsonLd, pageMetadata } from "@/lib/seo";
-import { FAQ_ITEMS, GITHUB_APP_URL, SITE } from "@/lib/site";
+import { FAQ_ITEMS, SITE } from "@/lib/site";
 
 export const metadata: Metadata = pageMetadata({
   title: "RexiO Niuna — AI code review for GitHub pull requests",
@@ -295,7 +295,7 @@ export default function HomePage() {
                     <li key={f}><span className="check"><CheckIcon /></span>{f}</li>
                   ))}
                 </ul>
-                <a className="btn btn-outline" href={GITHUB_APP_URL}>Start free</a>
+                <Link className="btn btn-outline" href="/dashboard">Start free</Link>
               </article>
             </Reveal>
             <Reveal delay={80}>
@@ -347,13 +347,11 @@ export default function HomePage() {
             <div className="final-cta">
               <h2>Let Niuna review your next pull request</h2>
               <p>
-                Install in two minutes. Free for your first 2 repositories — no credit card, and
+                Create your free account and install in two minutes. Free for your first 2 repositories — no credit card, and
                 your code is never stored.
               </p>
               <div className="hero-ctas">
-                <a className="btn btn-primary" href={GITHUB_APP_URL}>
-                  <GithubIcon /> Install on GitHub — free
-                </a>
+                <PrimaryCta />
                 <Link className="btn btn-ghost" href="/docs">
                   Read the docs <ArrowIcon />
                 </Link>

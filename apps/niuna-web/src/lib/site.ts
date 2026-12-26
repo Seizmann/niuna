@@ -53,6 +53,10 @@ export const FAQ_ITEMS: ReadonlyArray<{ q: string; a: string }> = [
     a: "RexiO Niuna is an AI code-review GitHub App by SpritexAI, part of the RexiO ecosystem, and open source under AGPL-3.0. It reviews every pull request automatically and posts a summary with inline findings ranked by severity, in English or Bangla.",
   },
   {
+    q: "Do I need a Niuna account, or is installing the GitHub App enough?",
+    a: "You need a free Niuna account. Sign in at niuna.rexio.pro with GitHub and install the app; the installation links to your account automatically. Until an account is linked, Niuna posts one signup notice on the pull request and runs no reviews, commands, or fixes. For an organization installation, any member signing in links it.",
+  },
+  {
     q: "Does Niuna approve or block my pull requests?",
     a: "Not by default. Niuna only posts comments unless you opt in per repository: auto-fix commits fixes to the pull request branch (Free and Pro), and on Pro auto-approve and auto-merge act only when a review has no Critical or Warning findings (merge also needs passing CI and an approval). All three toggles default off, Niuna never requests changes, and branch protection is never bypassed.",
   },

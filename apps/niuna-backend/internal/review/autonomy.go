@@ -38,7 +38,7 @@ import (
 // for this installation/repository right now.
 func autonomyBaseEligible(rctx Context) bool {
 	return rctx.InstallationStatus == "active" && !rctx.RepoRemoved &&
-		rctx.RepoActive && rctx.RepoEnabled
+		rctx.RepoActive && rctx.RepoEnabled && !rctx.AccountUnlinked
 }
 
 // shouldAutoApprove is the auto-approve gate: toggle on, paid plan,

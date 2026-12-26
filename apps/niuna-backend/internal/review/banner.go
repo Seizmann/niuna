@@ -27,6 +27,7 @@ const (
 	StatusFixing    = "fixing"
 	StatusFixed     = "fixed"
 	StatusFailed    = "failed"
+	StatusSignup    = "signup_required"
 	// Status-line states appended to the reviewed summary comment.
 	StatusApproved     = "approved"
 	StatusMerged       = "merged"
@@ -43,6 +44,8 @@ func bannerAsset(state string) (file, alt string) {
 		return "niuna-status-fixing.svg", "Niuna. — fix in progress"
 	case StatusReviewed, StatusFixed, StatusApproved, StatusMerged:
 		return "niuna-status-done.svg", "Niuna. — complete"
+	case StatusSignup:
+		return "niuna-status-signup.svg", "Niuna. — create your free account to start"
 	case StatusFailed, StatusMergeRefused:
 		return "niuna-status-failed.svg", "Niuna. — needs attention"
 	default:

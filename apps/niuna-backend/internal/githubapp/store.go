@@ -638,11 +638,29 @@ func (s *DBStore) EnqueueJob(ctx context.Context, req jobRequest) (enqueueResult
 		if err != nil {
 			return fmt.Errorf("load repository for job: %w", err)
 		}
+		// Account-required gate (owner decision, 2026-12-26): an
+		// installation not linked to any website account gets no
+		// review, command, or fix work and consumes no quota. PR and
+		// command events become a one-per-PR signup notice instead;
+		// merge-watcher events are ignored silently. Any linked
+		// account counts, so an organization installation is linked
+		// once any member signs in.
+		var accountLinked bool
+		err = tx.QueryRow(ctx, `
+			select exists (select 1 from public.user_installations
+			               where installation_id = $1)`, inst.id).Scan(&accountLinked)
+		if err != nil {
+			return fmt.Errorf("check account link for job: %w", err)
+		}
 		switch {
 		case removed:
 			ignored = "repository_removed"
 		case !isEnabled:
 			ignored = "repository_disabled"
+		case !accountLinked && jobType == jobs.TypeAutonomyMerge:
+			ignored = "account_required"
+		case !accountLinked:
+			jobType = jobs.TypeSignupNotice
 		case !isActive && inst.effectivePlan() != "paid" &&
 			jobType != jobs.TypeAutonomyMerge:
 			// Beyond the free plan's active repositories: explain

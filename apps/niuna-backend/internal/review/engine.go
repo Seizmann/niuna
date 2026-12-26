@@ -149,6 +149,30 @@ func (e *Engine) handleReview(ctx context.Context, job jobs.Job, opts reviewOpti
 	if err != nil {
 		return err
 	}
+	if rctx.AccountUnlinked && rctx.InstallationStatus == "active" &&
+		!rctx.RepoRemoved && rctx.RepoEnabled {
+		// Account-required gate: no review and no quota until a
+		// website account is linked. Covers jobs enqueued before
+		// the gate shipped or before an unlink.
+		if opts.command {
+			e.releaseCommandClaim(ctx, payload.DeliveryID, opts.claimToken)
+		}
+		repo := rctx.RepoFullName
+		if repo == "" {
+			repo = payload.RepositoryFullName
+		}
+		pr, err := e.GitHub.GetPullRequest(ctx, payload.GitHubInstallationID, repo, payload.PRNumber)
+		if err != nil {
+			if githubapp.IsNotFound(err) || githubapp.IsForbidden(err) {
+				return nil
+			}
+			return err
+		}
+		if pr.State != "open" || (!opts.command && (pr.Draft || pr.AuthorBot)) {
+			return nil
+		}
+		return e.postSignupNotice(ctx, rctx, payload)
+	}
 	if rctx.InstallationStatus != "active" || rctx.RepoRemoved ||
 		!rctx.RepoActive || !rctx.RepoEnabled {
 		if opts.command {

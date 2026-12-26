@@ -16,8 +16,8 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/apps/rexio-niuna">Install on GitHub — free</a></strong>
-  · <a href="https://niuna.rexio.pro">Website &amp; demo</a>
+  <strong><a href="https://niuna.rexio.pro">Get started — free account</a></strong>
+  · <a href="https://github.com/apps/rexio-niuna">GitHub App</a>
   · <a href="https://niuna.rexio.pro/docs">Docs</a>
   · Star this repo, get <strong>7 days of Pro free</strong> (no card)
 </p>
@@ -128,8 +128,13 @@ the plan limit.
 
 ## 🔄 How it works
 
-1. **Install** the RexiO Niuna GitHub App on your account or organization
-   and choose repositories: [github.com/apps/rexio-niuna](https://github.com/apps/rexio-niuna).
+1. **Create your free account** at [niuna.rexio.pro](https://niuna.rexio.pro)
+   (sign in with GitHub), then **install** the RexiO Niuna GitHub App on
+   your account or organization and choose repositories:
+   [github.com/apps/rexio-niuna](https://github.com/apps/rexio-niuna).
+   A website account is required: until one is linked to the installation
+   (for an organization, any member signing in links it), Niuna posts one
+   signup notice per PR and runs no reviews, commands, or fixes.
 2. **Open a pull request.** Niuna immediately posts its animated status
    comment ("review in progress"), then edits that same comment into the
    review summary, plus inline comments with severity levels. A neutral

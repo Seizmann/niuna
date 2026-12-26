@@ -3,8 +3,8 @@
 import Image from "next/image";
 import { useEffect, useState } from "react";
 
-import { ArrowIcon, CheckIcon, GithubIcon } from "@/components/icons";
-import { GITHUB_APP_URL } from "@/lib/site";
+import { ArrowIcon, CheckIcon } from "@/components/icons";
+import { PrimaryCta } from "@/components/primary-cta";
 
 // Hero storyboard: headline + PR window -> review comment posts ->
 // warning + check complete, then rests on the final state.
@@ -46,9 +46,7 @@ export function Hero() {
           fix, approve, and merge inside rules you set.
         </p>
         <div className="hero-ctas">
-          <a className="btn btn-primary" href={GITHUB_APP_URL}>
-            <GithubIcon /> Install on GitHub — free
-          </a>
+          <PrimaryCta />
           <a className="btn btn-ghost" href="#demo">
             Watch the 58-second demo <ArrowIcon />
           </a>
