@@ -101,3 +101,12 @@ export const BoltIcon = ({ size = 18 }: IconProps) => (
 export const StarIcon = ({ size = 18 }: IconProps) => (
   <svg {...base(size)}><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9Z" /></svg>
 );
+export const GiftIcon = ({ size = 18 }: IconProps) => (
+  <svg {...base(size)}><rect x="3.5" y="8" width="17" height="4" rx="1" /><path d="M5.5 12v8a1.5 1.5 0 0 0 1.5 1.5h10A1.5 1.5 0 0 0 18.5 20v-8M12 8v13.5M12 8H8.2a2.7 2.7 0 1 1 2.7-2.7c1 0 1.1 2.7 1.1 2.7Zm0 0h3.8a2.7 2.7 0 1 0-2.7-2.7C12.1 5.3 12 8 12 8Z" /></svg>
+);
+export const CopyIcon = ({ size = 16 }: IconProps) => (
+  <svg {...base(size)}><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" /></svg>
+);
+export const UsersIcon = ({ size = 18 }: IconProps) => (
+  <svg {...base(size)}><circle cx="9" cy="8.2" r="3.4" /><path d="M3.4 20c.7-3.2 2.9-4.8 5.6-4.8s4.9 1.6 5.6 4.8M15.6 5.2a3.4 3.4 0 0 1 0 6.1M17.9 15.5c1.5.7 2.4 2.1 2.8 4.5" /></svg>
+);

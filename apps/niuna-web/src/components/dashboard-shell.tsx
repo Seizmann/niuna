@@ -27,6 +27,7 @@ import {
   GridIcon,
 } from "@/components/icons";
 import { formatDate, planLabel } from "@/lib/api";
+import { activeGrant } from "@/lib/referral";
 
 const SIDEBAR_KEY = "niuna.dashboard.sidebar";
 const SIDEBAR_EVENT = "niuna:sidebar";
@@ -100,11 +101,17 @@ function DashboardShell({ children }: { children: ReactNode }) {
 
   const usage = overview?.usage ?? null;
   const plan = overview?.plan ?? selected?.plan ?? null;
+  // A trial/gift makes the effective plan Pro while the stored
+  // plan stays Free; chips should say what is actually in effect.
+  const effectivePlan = overview?.effective_plan ?? plan;
+  const grantActive =
+    plan !== "paid" && activeGrant(overview?.grant, selected) !== null;
+  const planText = grantActive ? "Pro gift" : planLabel(effectivePlan);
   const sub =
     pathname === "/dashboard/repositories" && overview
       ? `${overview.repositories.active} active of ${
           overview.repositories.limit ?? "unlimited"
-        } on the ${planLabel(plan)} plan · ${overview.repositories.total} connected`
+        } on the ${planText} plan · ${overview.repositories.total} connected`
       : defaultSub;
 
   const navSections: Array<{ section: string; items: NavItem[] }> = [
@@ -150,7 +157,7 @@ function DashboardShell({ children }: { children: ReactNode }) {
 
   const accountName = selected?.account_login ?? user?.login ?? "Niuna";
   const accountSub = selected
-    ? `${selected.account_type === "organization" ? "Org" : "Personal"} · ${planLabel(selected.plan)}`
+    ? `${selected.account_type === "organization" ? "Org" : "Personal"} · ${planText}`
     : "No installation yet";
 
   return (
@@ -232,7 +239,11 @@ function DashboardShell({ children }: { children: ReactNode }) {
                       {installation.account_type === "organization"
                         ? "Org"
                         : "Personal"}{" "}
-                      · {planLabel(installation.plan)}
+                      ·{" "}
+                      {installation.plan !== "paid" &&
+                      activeGrant(null, installation)
+                        ? "Pro gift"
+                        : planLabel(installation.plan)}
                     </small>
                   </span>
                 </button>
@@ -312,7 +323,7 @@ function DashboardShell({ children }: { children: ReactNode }) {
               <b>{user?.display_name ?? user?.login ?? "Guest"}</b>
               <small>
                 <span className="owner-dot" aria-hidden="true" />
-                {user?.login ? `@${user.login}` : "Not signed in"} · {planLabel(plan)}
+                {user?.login ? `@${user.login}` : "Not signed in"} · {planText}
               </small>
             </span>
           ) : null}
@@ -327,8 +338,8 @@ function DashboardShell({ children }: { children: ReactNode }) {
             <Wordmark />
           </Link>
           <span className="mobile-head-right">
-            <span className={`dash-chip ${plan === "paid" ? "dash-chip-pro" : "dash-chip-free"}`}>
-              {planLabel(plan)}
+            <span className={`dash-chip ${effectivePlan === "paid" ? "dash-chip-pro" : "dash-chip-free"}`}>
+              {planText}
             </span>
             <Avatar login={user?.login} avatarUrl={user?.avatar_url} size={28} />
           </span>
@@ -343,8 +354,8 @@ function DashboardShell({ children }: { children: ReactNode }) {
             <Link className="topbar-link" href="/docs">
               <BookIcon size={16} /> Docs
             </Link>
-            <span className={`dash-chip ${plan === "paid" ? "dash-chip-pro" : "dash-chip-free"}`}>
-              {planLabel(plan)} plan
+            <span className={`dash-chip ${effectivePlan === "paid" ? "dash-chip-pro" : "dash-chip-free"}`}>
+              {planText} plan
             </span>
             <span className="user-chip">
               <Avatar login={user?.login} avatarUrl={user?.avatar_url} size={26} />

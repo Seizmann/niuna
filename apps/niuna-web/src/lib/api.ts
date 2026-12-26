@@ -30,6 +30,20 @@ export interface Installation {
   status: string;
   role: "owner" | "member";
   active_repositories: number;
+  /** End of an active Pro gift (referral reward, invite, or owner
+   *  gift), when the backend reports one; null/absent otherwise. */
+  grant_ends_at?: string | null;
+}
+
+/**
+ * Pro gift state (referral rewards, invite redemption, owner
+ * gifts). While active the effective plan is Pro even when the
+ * stored plan stays Free — same pattern as the star trial.
+ */
+export interface GrantState {
+  active: boolean;
+  ends_at: string | null;
+  days_left: number;
 }
 
 export interface Usage {
@@ -52,6 +66,11 @@ export interface OverviewResponse {
   installation: Installation | null;
   installations: Installation[];
   plan: Plan | null;
+  /** Plan actually in effect (paid while a trial/gift is active).
+   *  Absent on older backends — fall back to `plan`. */
+  effective_plan?: Plan | null;
+  /** Absent on older backends — hide the gift banner then. */
+  grant?: GrantState | null;
   usage: Usage | null;
   repositories: { active: number; limit: number | null; total: number };
   recent_reviews: RecentReview[];
@@ -110,10 +129,30 @@ export interface BillingResponse {
   effective_plan?: Plan | null;
   /** Absent on older backends — hide the trial card then. */
   trial?: TrialState | null;
+  /** Absent on older backends — hide the gift banner then. */
+  grant?: GrantState | null;
   usage: Usage | null;
   subscription: Subscription | null;
   polar_checkout_available: boolean;
   polar_portal_available: boolean;
+}
+
+/** One referred installation and its progress to the milestone. */
+export interface ReferralEntry {
+  login: string;
+  reviews_completed: number;
+  milestone_reached: boolean;
+}
+
+/** Referral program state for Dashboard → Billing. */
+export interface ReferralResponse {
+  code: string;
+  link: string;
+  referred_count: number;
+  milestones_reached: number;
+  reward_days_this_month: number;
+  cap_days: number;
+  referrals: ReferralEntry[];
 }
 
 export interface ClaimTrialResponse {
@@ -178,9 +217,20 @@ export function apiBaseUrl(): string {
   return (configured || "https://niuna-api.rexio.pro").replace(/\/+$/, "");
 }
 
-/** Full-page GitHub sign-in URL; returnTo must be a dashboard path. */
-export function signInUrl(returnTo: string = "/dashboard"): string {
-  return `${apiBaseUrl()}/api/v1/auth/github/start?return_to=${encodeURIComponent(returnTo)}`;
+/**
+ * Full-page GitHub sign-in URL; returnTo must be a dashboard path.
+ * Referral (`ref`) and invite (`invite`) codes ride along so the
+ * backend can set its attribution cookie before the OAuth round
+ * trip; both are optional and omitted when empty.
+ */
+export function signInUrl(
+  returnTo: string = "/dashboard",
+  attribution?: { ref?: string | null; invite?: string | null },
+): string {
+  const params = new URLSearchParams({ return_to: returnTo });
+  if (attribution?.ref) params.set("ref", attribution.ref);
+  if (attribution?.invite) params.set("invite", attribution.invite);
+  return `${apiBaseUrl()}/api/v1/auth/github/start?${params.toString()}`;
 }
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -261,6 +311,13 @@ export function patchRepository(
 
 export function fetchBilling(installationId?: string | null): Promise<BillingResponse> {
   return request(`/api/v1/dashboard/billing${installationQuery(installationId)}`);
+}
+
+/** Referral link, counts and per-referral milestone progress. */
+export function fetchReferral(
+  installationId?: string | null,
+): Promise<ReferralResponse> {
+  return request(`/api/v1/dashboard/referral${installationQuery(installationId)}`);
 }
 
 /** Create a Polar checkout session; redirect the browser to checkout_url. */

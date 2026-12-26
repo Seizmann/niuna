@@ -17,7 +17,9 @@ import {
   GithubIcon,
   LayersIcon,
 } from "@/components/icons";
+import { GrantBanner } from "@/components/referral-card";
 import { formatDate, formatRelativeTime, planLabel } from "@/lib/api";
+import { activeGrant } from "@/lib/referral";
 import { GITHUB_APP_URL } from "@/lib/site";
 
 const PRO_FEATURES = [
@@ -37,6 +39,9 @@ export function OverviewClient() {
     return <NoInstallationPanel />;
   }
   const { usage, repositories, recent_reviews: recentReviews, plan } = overview;
+  const grant = activeGrant(overview.grant, overview.installation);
+  const grantActive = plan !== "paid" && grant !== null;
+  const effectivePlan = overview.effective_plan ?? plan;
   const repoLimit = repositories.limit;
   const remaining = Math.max(0, usage.limit - usage.used);
   const usagePercent =
@@ -44,6 +49,7 @@ export function OverviewClient() {
 
   return (
     <>
+      <GrantBanner grant={grant} />
       <div className="stat-grid">
         <div className="stat-card">
           <span className="kpi-label">Reviews this cycle</span>
@@ -98,11 +104,15 @@ export function OverviewClient() {
         </div>
         <div className="stat-card">
           <span className="kpi-label">Current plan</span>
-          <b className="kpi-value">{planLabel(plan)}</b>
+          <b className="kpi-value">
+            {grantActive ? "Pro gift" : planLabel(effectivePlan)}
+          </b>
           <p className="kpi-sub">
-            {plan === "paid"
-              ? "$9 / month · unlimited repositories"
-              : "$0 · 2 repositories · 50 reviews / month"}
+            {grantActive
+              ? `Pro gift${grant?.ends_at ? ` until ${formatDate(grant.ends_at)}` : " active"} · unlimited repositories`
+              : plan === "paid"
+                ? "$9 / month · unlimited repositories"
+                : "$0 · 2 repositories · 50 reviews / month"}
           </p>
         </div>
       </div>

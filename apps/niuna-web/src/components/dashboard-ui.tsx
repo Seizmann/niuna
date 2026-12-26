@@ -209,13 +209,17 @@ export function UsageMeter({
   used,
   limit,
   label,
+  forceTone,
 }: {
   used: number;
   limit: number;
   label: string;
+  /** For progress toward a goal (referral milestones), where
+   *  reaching 100% is good news rather than a usage warning. */
+  forceTone?: "ok";
 }) {
   const percent = limit > 0 ? Math.min(100, Math.round((used / limit) * 100)) : 0;
-  const tone = used > limit ? "danger" : percent >= 80 ? "warn" : "ok";
+  const tone = forceTone ?? (used > limit ? "danger" : percent >= 80 ? "warn" : "ok");
   return (
     <div className="usage-meter">
       <div

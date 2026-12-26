@@ -488,6 +488,26 @@ footer a:hover{color:#fff}
 .trial-actions .btn{justify-content:center}
 .trial-message{margin-top:16px}
 @media(max-width:760px){.trial-step-btn{white-space:normal;text-align:center}.trial-actions .btn{width:100%}}
+.referral-mark{width:32px;height:32px;border-radius:9px;background:#e6f7ef;color:#0a8a5f;display:inline-grid;place-items:center;flex:none}
+.referral-link-row{display:flex;gap:10px;margin-top:16px;flex-wrap:wrap}
+.referral-link{flex:1 1 320px;min-width:0;border:1px solid var(--line);border-radius:10px;background:#fbfcfb;padding:10px 14px;font-size:13.5px;color:#0c1712}
+.referral-link:focus{border-color:var(--emerald);box-shadow:0 0 0 3px rgba(16,185,129,.16);outline:0}
+.referral-copy{padding:10px 18px;font-size:14px}
+.referral-stats{display:grid;grid-template-columns:1fr 1fr 1.4fr;gap:14px;margin-top:18px}
+.referral-stat{border:1px solid var(--hairline);border-radius:12px;padding:14px 16px;min-width:0}
+.referral-stat .kpi-label{font-family:var(--font-geist-mono),monospace;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);display:block}
+.referral-stat b{font-family:var(--font-geist-mono),monospace;font-size:28px;font-weight:500;letter-spacing:-.03em;margin:7px 0 3px;display:block;white-space:nowrap}
+.referral-stat b small{font-size:15px;color:var(--muted)}
+.referral-stat>small{color:var(--muted);font-size:12.5px;line-height:1.5;display:block}
+.referral-stat .usage-meter{margin:8px 0 2px}
+.referral-empty{margin-top:18px}
+.referral-list{margin-top:8px}
+.referral-row{display:flex;align-items:center;gap:13px;padding:11px 0;border-bottom:1px solid var(--hairline);min-width:0}
+.referral-row:last-child{border-bottom:0;padding-bottom:2px}
+.referral-progress{flex:0 1 220px;min-width:110px}
+.referral-progress .usage-meter{margin:0}
+.referral-retry{background:none;border:0;padding:0;font:inherit;font-weight:600;color:inherit;text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+@media(max-width:760px){.referral-stats{grid-template-columns:1fr 1fr}.referral-stat-wide{grid-column:span 2}.referral-row{flex-wrap:wrap}.referral-progress{flex:1 1 100%;order:4}}
 .billing-note{text-align:center;color:var(--muted);font-size:12.5px;line-height:1.7}
 .billing-note a{color:#067a52;text-decoration:underline;text-underline-offset:3px}
 .account-row{display:flex;gap:14px;align-items:center;margin:18px 0;min-width:0}
@@ -579,6 +599,25 @@ footer a:hover{color:#fff}
   .dash,.drawer,.toast,.usage-fill,.toggle,.toggle::after{transition:none;animation:none}
   .skeleton-row{animation:none}
 }
+
+/* ---------- referral / invite landing ---------- */
+.invite-page{background:var(--ink);color:#fff;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
+.invite-page>.wrap{width:100%}
+.invite-main{flex:1;display:grid;place-items:center;padding:32px 24px 72px}
+.invite-card{width:min(560px,100%);text-align:center;border:1px solid var(--dark-line);border-radius:20px;background:rgba(255,255,255,.03);padding:44px 40px}
+.invite-mark{width:56px;height:56px;border-radius:16px;background:rgba(245,165,36,.16);color:var(--amber);display:grid;place-items:center;margin:0 auto 20px}
+.invite-eyebrow{font-family:var(--font-geist-mono),monospace;font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--emerald-bright)}
+.invite-card h1{font-size:clamp(30px,5vw,40px);letter-spacing:-.025em;font-weight:550;line-height:1.12;margin:14px 0 14px}
+.invite-lede{color:#a9beb2;font-size:16.5px;line-height:1.65;max-width:440px;margin:0 auto}
+.invite-perks{list-style:none;display:grid;gap:11px;text-align:left;max-width:380px;margin:28px auto 30px;font-size:15px}
+.invite-perks li{display:flex;gap:11px;align-items:center}
+.invite-perks li span{color:var(--emerald-bright);display:grid;place-items:center;flex:none}
+.invite-cta{width:100%;justify-content:center;padding:15px 20px;font-size:16px}
+.invite-alt{display:inline-block;margin-top:16px;color:#a9beb2;font-size:14px;text-decoration:underline;text-underline-offset:3px}
+.invite-alt:hover{color:#fff}
+.invite-micro{color:#8fa89a;font-size:13px;line-height:1.6;margin-top:20px}
+.invite-code{font-family:var(--font-geist-mono),monospace;font-size:12px;color:#63786c;margin-top:10px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:560px){.invite-card{padding:34px 22px}.invite-main{padding:16px 16px 56px}}
 
 /* ---------- docs / legal pages ---------- */
 .doc-head{background:var(--ink);color:#fff}
