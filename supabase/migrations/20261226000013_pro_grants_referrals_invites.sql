@@ -100,7 +100,9 @@ create table if not exists public.creator_invites (
                             on delete set null,
   created_at                timestamptz not null default now(),
   check (expires_at > created_at),
-  check ((redeemed_at is null) = (redeemed_by_user_id is null))
+  -- redeemed_by_user_id may become null if that user is deleted
+  -- (on delete set null); redeemed_at is kept as history.
+  check (redeemed_by_user_id is null or redeemed_at is not null)
 );
 
 comment on table public.creator_invites is
