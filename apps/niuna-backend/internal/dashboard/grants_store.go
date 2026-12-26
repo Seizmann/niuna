@@ -415,6 +415,13 @@ func (s *AdminDBStore) RevokeInvite(ctx context.Context, actorID,
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
+	// Lock order matches RedeemPendingInvite (user rows first, then
+	// the invite) so concurrent revoke/redeem cannot deadlock.
+	if _, err := tx.Exec(ctx, `
+		select id from public.users
+		where pending_invite_id = $1 for update`, id); err != nil {
+		return CreatorInvite{}, fmt.Errorf("lock pending invite users: %w", err)
+	}
 	var redeemedAt, revokedAt *time.Time
 	err = tx.QueryRow(ctx, `
 		select redeemed_at, revoked_at from public.creator_invites
