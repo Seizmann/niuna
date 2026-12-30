@@ -118,7 +118,8 @@ func TestOverviewAndBillingGrantBlock(t *testing.T) {
 	h := testHandler(store, &fakeGitHub{})
 
 	for _, path := range []string{
-		"/api/v1/dashboard/overview", "/api/v1/dashboard/billing"} {
+		"/api/v1/dashboard/overview", "/api/v1/dashboard/billing",
+		"/api/v1/dashboard/repositories"} {
 		rec := request(t, h, http.MethodGet, path, "", authed)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("%s = %d: %s", path, rec.Code, rec.Body)
@@ -127,6 +128,9 @@ func TestOverviewAndBillingGrantBlock(t *testing.T) {
 		if body["plan"] != "free" || body["effective_plan"] != "paid" {
 			t.Fatalf("%s plan=%v effective=%v, want free/paid",
 				path, body["plan"], body["effective_plan"])
+		}
+		if path == "/api/v1/dashboard/repositories" {
+			continue
 		}
 		grant, ok := body["grant"].(map[string]any)
 		if !ok || grant["active"] != true ||

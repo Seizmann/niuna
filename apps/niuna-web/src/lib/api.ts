@@ -98,6 +98,11 @@ export interface RepositorySettings {
 export interface RepositoriesResponse {
   installation: Installation | null;
   installations: Installation[];
+  /** Stored plan; a trial or gift does not change it. */
+  plan?: Plan | null;
+  /** Plan actually in effect (paid while a trial/gift is active).
+   *  Absent on older backends — fall back to the stored plan. */
+  effective_plan?: Plan | null;
   repositories: RepositorySettings[];
 }
 
