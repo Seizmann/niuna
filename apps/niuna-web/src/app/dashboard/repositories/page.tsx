@@ -165,7 +165,10 @@ export default function RepositoriesPage() {
   if (!data?.installation) {
     return <NoInstallationPanel />;
   }
-  const plan = data.installation.plan;
+  // Autonomy toggles and slot limits follow the effective plan:
+  // an active trial or Pro gift unlocks them even though the
+  // stored plan stays free.
+  const plan = data.effective_plan ?? data.installation.plan;
   const activeCount = counts.active;
   const searching = query.trim() !== "" || filter !== "all";
 

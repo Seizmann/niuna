@@ -167,9 +167,11 @@ func (h *handler) repositories(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"installation":  installation,
-		"installations": installations,
-		"repositories":  repos,
+		"installation":   installation,
+		"installations":  installations,
+		"plan":           installation.Plan,
+		"effective_plan": installation.EffectivePlanAt(h.now()),
+		"repositories":   repos,
 	})
 }
 
