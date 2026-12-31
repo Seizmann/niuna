@@ -34,17 +34,17 @@ export function DemoVideo() {
         className="demo-video"
         preload="none"
         playsInline
-        poster="/niuna-demo-en-poster.jpg"
+        poster="/niuna-agentic-poster.jpg"
         width={1920}
         height={1080}
-        aria-label="Niuna product demo: an autonomous GitHub agent reviews, fixes, approves and merges a pull request within owner-defined boundaries"
+        aria-label="Niuna product film: the verification layer between coding agents and your main branch — Niuna reviews a payment webhook pull request, fixes an idempotency bug, re-checks it, and merges only inside team-defined boundaries"
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
         onEnded={() => setPlaying(false)}
       >
-        <source src="/niuna-demo-en.mp4" type="video/mp4" />
+        <source src="/niuna-agentic.mp4" type="video/mp4" />
         Your browser does not support embedded video.{" "}
-        <a href="/niuna-demo-en.mp4">Download the Niuna demo video</a>.
+        <a href="/niuna-agentic.mp4">Download the Niuna demo video</a>.
       </video>
       <button
         type="button"

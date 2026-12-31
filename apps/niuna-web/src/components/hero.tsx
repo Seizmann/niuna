@@ -48,7 +48,7 @@ export function Hero() {
         <div className="hero-ctas">
           <PrimaryCta />
           <a className="btn btn-ghost" href="#demo">
-            Watch the 58-second demo <ArrowIcon />
+            Watch the 80-second film <ArrowIcon />
           </a>
         </div>
         <p className="microcopy">
