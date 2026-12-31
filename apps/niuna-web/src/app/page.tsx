@@ -68,8 +68,9 @@ export default function HomePage() {
             <p className="eyebrow">See it in action</p>
             <h2>Watch Niuna work a pull request</h2>
             <p className="sub">
-              Fifty-eight seconds: review, findings, fix, and merge — only within
-              boundaries you define.
+              Eighty seconds: Niuna as the verification layer between coding
+              agents and your main branch — review, fix, re-check, and merge
+              only within boundaries you define.
             </p>
           </Reveal>
           <Reveal>
@@ -80,15 +81,26 @@ export default function HomePage() {
                 <details className="demo-transcript">
                   <summary>Read the transcript</summary>
                   <p>
-                    Most code review bots stop at comments. Niuna goes further. The
-                    moment a pull request opens, Niuna reviews it — summary,
-                    severity-ranked inline comments, and a live status comment so you
-                    always know what it is doing. Found a bug? Niuna can fix it,
-                    commit to your branch, and re-review its own work. Approve and
-                    merge? Only when you allow it. Every autonomy toggle defaults off,
-                    and branch protection is never bypassed. Your code is never
-                    stored. Star the repo and get seven days of Pro free. Niuna. It
-                    reviews. It fixes. It approves. It merges.
+                    Coding agents can now produce pull requests faster than
+                    engineering teams can review them. But writing code is no
+                    longer the bottleneck. Knowing what deserves to merge is.
+                    That is where Niuna belongs: the verification layer between
+                    coding agents and your main branch. This pull request,
+                    written with a coding agent, adds a payment webhook. The
+                    tests pass. The code looks clean. Niuna reads the diff
+                    against the repository&apos;s own rules, and finds what the
+                    tests missed. If the payment provider retries the same
+                    event, this handler will process the payment twice. Niuna
+                    commits a fix: an idempotency guard that records each event
+                    once, and makes every retry harmless. Then it reviews only
+                    what changed. No critical findings. No warnings. Every CI
+                    check passes. Because this team enabled auto-approve and
+                    auto-merge for this repository, Niuna merges it. Those
+                    permissions are off by default, never assumed. And when a
+                    change is not safe, Niuna does not merge it. It stays with
+                    the engineers, with the finding explained. Autonomy where
+                    it is safe. Human judgment where it matters. Niuna is open
+                    source. Star it on GitHub, and get seven days of Pro free.
                   </p>
                 </details>
               </figcaption>
